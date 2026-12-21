@@ -1,0 +1,297 @@
+{
+  "collected_at": "2026-12-21T20:32:26.047246+02:00",
+  "host": "Example Mac",
+  "platform": "darwin 27.3",
+  "uptime": "4d 20h",
+  "uptime_seconds": 419923,
+  "procs": 786,
+  "hardware": {
+    "model": "MacBook Air",
+    "cpu_model": "Apple M1",
+    "total_ram": "8.0 GB",
+    "disk_size": "228.3 GB",
+    "os_version": "macOS 27.3",
+    "refresh_rate": ""
+  },
+  "health_score": 54,
+  "health_score_msg": "Fair: High CPU, Memory Pressure",
+  "cpu": {
+    "usage": 87.9038963253475,
+    "per_core": [
+      90.90909091390145,
+      90.90909090127376,
+      81.81818182660028,
+      89.04880999425619,
+      90.90909090127376,
+      89.04880999785573,
+      89.04880999605595,
+      81.8181818256983
+    ],
+    "per_core_estimated": false,
+    "load1": 2.4423828125,
+    "load5": 2.63037109375,
+    "load15": 4.01318359375,
+    "core_count": 8,
+    "logical_cpu": 8,
+    "p_core_count": 4,
+    "e_core_count": 4
+  },
+  "gpu": [
+    {
+      "name": "kHW_AppleM1Item",
+      "usage": -1,
+      "memory_used": 0,
+      "memory_total": 0,
+      "core_count": 7,
+      "note": "sppci_vendor_Apple"
+    }
+  ],
+  "memory": {
+    "used": 7309295616,
+    "total": 8589934592,
+    "available": 1280638976,
+    "used_percent": 85.09140014648438,
+    "swap_used": 5140840448,
+    "swap_total": 6442450944,
+    "cached": 953270272,
+    "pressure": "warn"
+  },
+  "disks": [
+    {
+      "mount": "/",
+      "device": "/dev/disk1s1",
+      "used": 218124550144,
+      "total": 245107195904,
+      "used_percent": 88.99149179995182,
+      "fstype": "apfs",
+      "external": false,
+      "smart_status": "verified"
+    }
+  ],
+  "trash_size": 4,
+  "trash_approx": false,
+  "disk_io": {
+    "read_rate": 0,
+    "write_rate": 0
+  },
+  "network": [
+    {
+      "name": "en0",
+      "rx_rate_mbs": 0.01953125,
+      "tx_rate_mbs": 0.009765625,
+      "ip": "192.0.2.1"
+    },
+    {
+      "name": "en3",
+      "rx_rate_mbs": 0,
+      "tx_rate_mbs": 0,
+      "ip": "192.0.2.1"
+    },
+    {
+      "name": "en4",
+      "rx_rate_mbs": 0,
+      "tx_rate_mbs": 0,
+      "ip": "192.0.2.1"
+    }
+  ],
+  "network_history": {
+    "rx_history": [
+      0.01953125
+    ],
+    "tx_history": [
+      0.009765625
+    ]
+  },
+  "proxy": {
+    "enabled": false,
+    "type": "TUN",
+    "host": ""
+  },
+  "batteries": [
+    {
+      "percent": 93,
+      "status": "charging",
+      "time_left": "0:28",
+      "health": "Good",
+      "cycle_count": 649,
+      "capacity": 82
+    }
+  ],
+  "thermal": {
+    "cpu_temp": 0,
+    "gpu_temp": 0,
+    "battery_temp": 33.29,
+    "fan_speed": 0,
+    "fan_count": 0,
+    "system_power": 26.096,
+    "adapter_power": 39,
+    "battery_power": 12.183
+  },
+  "sensors": null,
+  "bluetooth": [
+    {
+      "name": "Example Device",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Example Device",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Example Device",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Example Device",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Example Device",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Example Device",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Example Device",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Example Device",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Example Device",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Example Device",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Example Device",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Example Device",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Example Device",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Example Device",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Example Device",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Example Device",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Example Device",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Example Device",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Example Device",
+      "connected": false,
+      "battery": ""
+    },
+    {
+      "name": "Example Device",
+      "connected": false,
+      "battery": ""
+    }
+  ],
+  "top_processes": [
+    {
+      "pid": 123,
+      "ppid": 1,
+      "name": "Example Process",
+      "command": "/usr/bin/example",
+      "cpu": 30.2,
+      "memory": 4.2,
+      "memory_bytes": 365035520
+    },
+    {
+      "pid": 123,
+      "ppid": 1,
+      "name": "Example Process",
+      "command": "/usr/bin/example",
+      "cpu": 20.4,
+      "memory": 0.1,
+      "memory_bytes": 11321344
+    },
+    {
+      "pid": 123,
+      "ppid": 1,
+      "name": "Example Process",
+      "command": "/usr/bin/example",
+      "cpu": 19.7,
+      "memory": 0.6,
+      "memory_bytes": 51232768
+    },
+    {
+      "pid": 123,
+      "ppid": 1,
+      "name": "Example Process",
+      "command": "/usr/bin/example",
+      "cpu": 19.2,
+      "memory": 0.1,
+      "memory_bytes": 7061504
+    },
+    {
+      "pid": 123,
+      "ppid": 1,
+      "name": "Example Process",
+      "command": "/usr/bin/example",
+      "cpu": 15.9,
+      "memory": 0.1,
+      "memory_bytes": 9109504
+    }
+  ],
+  "process_collected_at": "2026-12-21T20:32:26.047246+02:00",
+  "process_stale": false,
+  "zombie_count": 1,
+  "zombie_parents": [
+    {
+      "pid": 123,
+      "name": "Example Process",
+      "count": 1
+    }
+  ],
+  "zombie_parents_complete": true,
+  "process_watch": {
+    "enabled": true,
+    "cpu_threshold": 100,
+    "window": "5m0s"
+  },
+  "process_alerts": []
+}

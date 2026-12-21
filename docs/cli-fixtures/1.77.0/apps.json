@@ -1,0 +1,18 @@
+[
+  {
+    "name": "Mole Research Fixture",
+    "bundle_id": "org.example.mole-research-fixture",
+    "source": "App",
+    "uninstall_name": "Mole Research Fixture",
+    "path": "/Users/example/Applications/Mole Research Fixture.app",
+    "size": "139KB"
+  },
+  {
+    "name": "Example Cask",
+    "bundle_id": "org.example.cask",
+    "source": "Homebrew",
+    "uninstall_name": "example-cask",
+    "path": "/Applications/Example Cask.app",
+    "size": "153.6MB"
+  }
+]

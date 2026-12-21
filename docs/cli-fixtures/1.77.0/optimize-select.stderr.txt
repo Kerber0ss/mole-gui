@@ -1,0 +1,2 @@
+Unknown optimize option: --select
+Use 'mo optimize --help' for supported options.

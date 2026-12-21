@@ -1,0 +1,74 @@
+
+Optimize
+○ DRY RUN MODE, No files will be modified
+
+⚙ System  6/8 GB RAM | 173/228 GB Disk | Uptime 5d
+◎ Memory is tight · Example Process
+
+Performance diagnosis
+  ✓ No sustained high-CPU bottleneck detected
+
+➤ Finder Cache Refresh
+  ○ QuickLook thumbnails refreshed
+  ○ Icon services cache rebuilt
+
+➤ App State Cleanup
+  ○ App saved states optimized
+
+➤ Broken Config Repair
+  ○ All preference files valid
+
+➤ Network Cache Refresh
+  ○ DNS cache refreshed
+
+➤ Database Optimization
+  ◎ Close these apps before database optimization: Mail Safari Messages
+
+➤ Prevent Finder .DS_Store
+  ○ .DS_Store prevention already enabled on network & USB volumes
+
+➤ Legacy Overrides
+  ○ No legacy App Nap or disk-image overrides found
+
+➤ Network Stack Refresh
+  ○ Network stack already optimal
+
+➤ Permission Repair
+  ○ User directory permissions already optimal
+
+➤ Spotlight Optimization
+  ○ Spotlight index already optimal
+
+➤ Spotlight Orphan Rules
+  ◎ Failed to inspect Spotlight search rules
+
+➤ Periodic Maintenance
+  ○ Periodic maintenance skipped (not available on this macOS version)
+
+➤ Shared File Lists
+  ○ Shared file lists directory not found
+
+➤ Disk Health
+  ○ Disk verify skipped
+
+➤ Login Items
+  ○ Login items all healthy (3 checked)
+
+➤ Quarantine Database Cleanup
+  ○ Quarantine database already clean
+
+➤ Launch Agents Cleanup
+  ○ Launch Agents all healthy
+
+➤ Notifications
+  - Notification Center database unavailable (no supported path)
+
+➤ Usage Data
+  ○ Knowledge database not found
+
+======================================================================
+Dry Run Complete, No Changes Made
+Would apply 2 optimizations
+12 unchanged | 2 skipped | 2 unavailable | 1 failed
+Run without --dry-run to apply these changes
+======================================================================

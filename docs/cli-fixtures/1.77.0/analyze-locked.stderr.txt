@@ -1,0 +1,1 @@
+failed to scan directory: open /Users/example/Locked: permission denied

@@ -1,0 +1,2 @@
+{"scan_status":"complete","path":"/Users/example/Папка A","overview":false,"entries":[{"scan_status":"complete","name":"file.txt","path":"/Users/example/Папка A/file.txt","size":4096,"is_dir":false,"last_access":"2026-12-21T18:32:25Z"}],"total_size":4096,"total_files":1,"duration_ms":101}
+{"scan_status":"complete","path":"/Users/example/Empty","overview":false,"entries":[],"total_size":0,"duration_ms":67}

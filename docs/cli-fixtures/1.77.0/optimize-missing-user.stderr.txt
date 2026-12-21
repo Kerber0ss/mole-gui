@@ -1,0 +1,1 @@
+/path/to/mole/libexec/lib/optimize/tasks.sh: line 72: USER: unbound variable

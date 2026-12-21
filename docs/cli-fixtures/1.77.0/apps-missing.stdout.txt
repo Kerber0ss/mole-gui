@@ -1,0 +1,4 @@
+○ DRY RUN MODE, No app files or settings will be modified
+
+Warning: No application found matching 'Mole GUI Missing 42efc556'
+No matching applications found.

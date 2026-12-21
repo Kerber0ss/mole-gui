@@ -1,0 +1,2 @@
+mo clean --select was removed in this release.
+Use 'mo clean --dry-run' to preview cleanup and 'mo clean --whitelist' to protect paths.

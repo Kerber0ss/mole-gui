@@ -1,0 +1,13 @@
+○ DRY RUN MODE, No app files or settings will be modified
+
+[2J[H◎ Matched 1 app(s):
+1. Mole Research Fixture     --  |  Last: Today
+
+
+Files to be removed:
+◎ Mole Research Fixture · 143KB
+  ✓ ~/Applications/Mole Research Fixture.app · 139KB
+  ✓ ~/Library/Caches/org.example.mole-research-fixture · 4KB
+
+
+Dry run complete; the list above is the plan and no apps were removed.

@@ -1,0 +1,2 @@
+{"path":"/Users/example/Missing","error":"stat /Users/example/Missing: no such file or directory"}
+{"scan_status":"complete","path":"/Users/example/Empty","overview":false,"entries":[],"total_size":0,"duration_ms":66}

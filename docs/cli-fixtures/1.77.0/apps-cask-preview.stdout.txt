@@ -1,0 +1,12 @@
+○ DRY RUN MODE, No app files or settings will be modified
+
+[2J[H◎ Matched 1 app(s):
+1. Example Cask               153.6MB  |  Last: 3m ago
+
+
+Files to be removed:
+◎ Example Cask [Brew] · 153.6MB
+  ✓ /Applications/Example Cask.app · 153.6MB
+
+
+Dry run complete; the list above is the plan and no apps were removed.
