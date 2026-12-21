@@ -1,0 +1,21 @@
+[package]
+name = "mole-core"
+version = "0.1.0"
+edition = "2024"
+
+[lib]
+name = "mole_core"
+crate-type = ["lib", "staticlib", "cdylib"]
+
+[features]
+bindgen = ["uniffi/cli"]
+
+[[bin]]
+name = "uniffi-bindgen"
+path = "src/bin/uniffi-bindgen.rs"
+required-features = ["bindgen"]
+
+[dependencies]
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "process", "sync", "time"] }
+uniffi = { version = "0.33", features = ["tokio"] }
