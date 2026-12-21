@@ -4,6 +4,8 @@ use tokio::{process::Command, sync::watch, time::timeout};
 
 uniffi::setup_scaffolding!();
 
+pub mod monitor;
+
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum MoleError {
     #[error("Expected an absolute path to Mole")]
@@ -88,4 +90,104 @@ async fn read_version(executable: String) -> Result<String, MoleError> {
         .filter(|version| !version.trim().is_empty())
         .map(|version| version.trim().to_owned())
         .ok_or(MoleError::MissingVersion)
+}
+
+/// Minimal menu quick scan: run `mo clean --dry-run` and capture its text.
+///
+/// This is preview-only. It never applies anything and does not read Mole's
+/// `clean-list.txt` export; the interface states that the dry run may refresh
+/// that export as a side effect. The child runs with an argv array (no shell),
+/// a controlled PATH, `kill_on_drop`, and a timeout so a slow scan cannot hang
+/// the menu.
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn clean_preview(executable: String) -> Result<String, MoleError> {
+    if !Path::new(&executable).is_absolute() {
+        return Err(MoleError::RelativePath);
+    }
+
+    let mut command = Command::new(executable);
+    command
+        .args(["clean", "--dry-run"])
+        .env(
+            "PATH",
+            "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin",
+        )
+        .stdin(Stdio::null())
+        .kill_on_drop(true);
+
+    let output = timeout(Duration::from_secs(90), command.output())
+        .await
+        .map_err(|_| MoleError::TimedOut)?
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                MoleError::NotFound
+            } else {
+                MoleError::Launch {
+                    detail: error.to_string(),
+                }
+            }
+        })?;
+
+    if !output.status.success() {
+        return Err(MoleError::Failed {
+            status: output.status.to_string(),
+            detail: strip_ansi(&String::from_utf8_lossy(&output.stderr))
+                .trim()
+                .to_owned(),
+        });
+    }
+
+    Ok(strip_ansi(&String::from_utf8_lossy(&output.stdout)))
+}
+
+/// Remove ANSI escape sequences (CSI and OSC) so captured CLI text renders as
+/// plain text. Lone escapes are dropped; this targets the preview display only.
+fn strip_ansi(text: &str) -> String {
+    let mut out = String::with_capacity(text.len());
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+            continue;
+        }
+        match chars.peek() {
+            // CSI: ESC [ … final byte in 0x40–0x7E.
+            Some(&'[') => {
+                chars.next();
+                while let Some(b) = chars.next() {
+                    if ('@'..='~').contains(&b) {
+                        break;
+                    }
+                }
+            }
+            // OSC / string sequence: ESC ] … BEL or ESC.
+            Some(&']') => {
+                chars.next();
+                while let Some(b) = chars.next() {
+                    if b == '\u{7}' || b == '\u{1b}' {
+                        break;
+                    }
+                }
+            }
+            // Simple two-character escape.
+            Some(_) => {
+                chars.next();
+            }
+            None => {}
+        }
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::strip_ansi;
+
+    #[test]
+    fn strips_csi_and_osc_sequences() {
+        assert_eq!(strip_ansi("\u{1b}[31mred\u{1b}[0m"), "red");
+        assert_eq!(strip_ansi("a\u{1b}]0;title\u{7}b"), "ab");
+        assert_eq!(strip_ansi("plain\ntext"), "plain\ntext");
+        assert_eq!(strip_ansi("\u{1b}[1;2H\u{1b}[2Jok"), "ok");
+    }
 }

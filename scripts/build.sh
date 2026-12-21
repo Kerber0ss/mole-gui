@@ -35,10 +35,16 @@ swift_sources=(
     MoleGUI/Services/Localization.swift
     MoleGUI/Services/Settings.swift
     MoleGUI/Services/MoleCLI.swift
+    MoleGUI/Services/StatusMonitor.swift
+    MoleGUI/Services/QuickScan.swift
+    MoleGUI/Services/LoginItem.swift
+    MoleGUI/Services/AppModel.swift
     MoleGUI/ViewModels/OperationFlow.swift
     MoleGUI/Views/RootView.swift
     MoleGUI/Views/SectionViews.swift
     MoleGUI/Views/SettingsView.swift
+    MoleGUI/Views/StatusView.swift
+    MoleGUI/MenuBar/MenuBarView.swift
     MoleGUI/Components/OperationPanel.swift
 )
 swift_flags=(
@@ -71,6 +77,19 @@ if [[ "${1:-}" == "--check" ]]; then
         MoleGUI/Services/Settings.swift MoleGUI/Services/Localization.swift \
         -o "$build_dir/workflow-check"
     "$build_dir/workflow-check" MoleGUI/Resources
+
+    # The status check drives the monitor model with a fixture NDJSON stream
+    # (null first frame, break, wake, stop) plus settings persistence and the
+    # localization tables. No real CLI unless --live is passed manually.
+    xcrun swiftc -target "$swift_target" -sdk "$sdk" -parse-as-library \
+        -import-objc-header "$bindings/mole_coreFFI.h" \
+        -module-name StatusCheck \
+        tests/StatusCheck.swift MoleGUI/Services/StatusMonitor.swift \
+        MoleGUI/Services/Settings.swift MoleGUI/Services/Localization.swift \
+        MoleGUI/Services/MoleCLI.swift \
+        "$bindings/mole_core.swift" "$library" \
+        -o "$build_dir/status-check"
+    "$build_dir/status-check" MoleGUI/Resources
 fi
 
 echo "$app"

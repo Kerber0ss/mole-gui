@@ -1,36 +1,121 @@
-import Combine
+import AppKit
 import SwiftUI
 
-/// Language, appearance and the read-only Mole CLI check.
+/// Interface, monitoring and system settings. Shared with the menu bar through
+/// the app-lifetime `AppModel`; the menu bar writes the same settings store.
 struct SettingsView: View {
-    @ObservedObject var settings: AppSettings
-    @ObservedObject var probe: MoleProbeModel
+    @EnvironmentObject private var model: AppModel
     @Environment(\.l10n) private var l10n
 
     var body: some View {
         Form {
             Section {
-                Picker(l10n.string("settings.language"), selection: $settings.language) {
+                Picker(l10n.string("settings.language"), selection: languageBinding) {
                     Text(l10n.string("settings.language.system")).tag(AppLanguage.system)
                     Text("English").tag(AppLanguage.en)
                     Text("Русский").tag(AppLanguage.ru)
                 }
-                Picker(l10n.string("settings.appearance"), selection: $settings.appearance) {
+                Picker(l10n.string("settings.appearance"), selection: appearanceBinding) {
                     Text(l10n.string("settings.appearance.system")).tag(AppAppearance.system)
                     Text(l10n.string("settings.appearance.light")).tag(AppAppearance.light)
                     Text(l10n.string("settings.appearance.dark")).tag(AppAppearance.dark)
                 }
             }
+
             Section {
-                MoleProbeStatusRow(state: probe.state)
+                Picker(l10n.string("settings.interval"), selection: intervalBinding) {
+                    ForEach(MonitorInterval.allCases) { interval in
+                        Text(l10n.string("settings.interval.every",
+                                         [String(interval.seconds)]))
+                            .tag(interval)
+                    }
+                }
+                ForEach(StatusMetric.allCases) { metric in
+                    Toggle(metricTitle(metric), isOn: metricBinding(metric))
+                }
+            } header: {
+                Text(l10n.string("settings.monitoring"))
+            } footer: {
+                Text(l10n.string("settings.metricsFooter"))
+            }
+
+            Section {
+                Toggle(l10n.string("settings.showInDock"), isOn: dockBinding)
+                Toggle(l10n.string("menu.launchAtLogin"), isOn: loginBinding)
+                if let loginError = model.loginItem.errorMessage {
+                    Text(loginError)
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                Text(l10n.string("menu.launchAtLoginNote"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Button(l10n.string("settings.quit")) {
+                    NSApp.terminate(nil)
+                }
+            } header: {
+                Text(l10n.string("settings.system"))
+            }
+
+            Section {
+                MoleProbeStatusRow(state: model.probe.state)
                 Button(l10n.string("settings.checkAgain")) {
-                    probe.recheck()
+                    model.probe.recheck()
                 }
             } header: {
                 Text(l10n.string("settings.moleCli"))
             }
         }
         .formStyle(.grouped)
+        .onAppear { model.loginItem.refresh() }
+    }
+
+    // MARK: Bindings
+
+    private var languageBinding: Binding<AppLanguage> {
+        Binding(get: { model.settings.language },
+                set: { model.settings.language = $0 })
+    }
+
+    private var appearanceBinding: Binding<AppAppearance> {
+        Binding(get: { model.settings.appearance },
+                set: { model.settings.appearance = $0 })
+    }
+
+    private var intervalBinding: Binding<MonitorInterval> {
+        Binding(get: { model.settings.pollInterval },
+                set: { model.settings.pollInterval = $0 })
+    }
+
+    private var dockBinding: Binding<Bool> {
+        Binding(get: { model.settings.showInDock },
+                set: { model.settings.showInDock = $0 })
+    }
+
+    private func metricBinding(_ metric: StatusMetric) -> Binding<Bool> {
+        Binding(
+            get: { model.settings.visibleMetrics.contains(metric) },
+            set: { visible in
+                var metrics = model.settings.visibleMetrics
+                if visible {
+                    metrics.insert(metric)
+                } else {
+                    metrics.remove(metric)
+                }
+                model.settings.visibleMetrics = metrics
+            }
+        )
+    }
+
+    private func metricTitle(_ metric: StatusMetric) -> String {
+        l10n.string("metric.\(metric.rawValue)")
+    }
+
+    // MARK: Login item
+
+    private var loginBinding: Binding<Bool> {
+        Binding(get: { model.loginItem.isEnabled },
+                set: { model.loginItem.setEnabled($0) })
     }
 }
 

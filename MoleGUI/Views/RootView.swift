@@ -2,10 +2,9 @@ import Combine
 import SwiftUI
 
 /// Main window: system sidebar with the five Mole sections, Settings and History.
+/// State is shared with the menu bar through the app-lifetime `AppModel`.
 struct RootView: View {
-    @StateObject private var settings = AppSettings()
-    @StateObject private var probe = MoleProbeModel()
-    @StateObject private var shell = ShellModel()
+    @EnvironmentObject private var model: AppModel
 
     var body: some View {
         NavigationSplitView {
@@ -13,22 +12,17 @@ struct RootView: View {
         } detail: {
             detail
         }
-        .environment(\.l10n, localization)
-        .environment(\.locale, Locale(identifier: settings.resolvedLanguageIdentifier))
-        .preferredColorScheme(settings.appearance.colorScheme)
+        .environment(\.l10n, model.l10n)
+        .environment(\.locale, Locale(identifier: model.settings.resolvedLanguageIdentifier))
+        .preferredColorScheme(model.settings.appearance.colorScheme)
         .frame(minWidth: 720, minHeight: 480)
-        .task(id: probe.checkCount) {
-            await probe.refresh()
-        }
-    }
-
-    private var localization: L10n {
-        L10n.bundle(for: settings.resolvedLanguageIdentifier)
+        .task { model.begin() }
+        .task(id: model.probe.checkCount) { await model.probe.refresh() }
     }
 
     @ViewBuilder
     private var sidebar: some View {
-        List(selection: $shell.selection) {
+        List(selection: Binding(get: { model.selection }, set: { model.selection = $0 })) {
             ForEach(SidebarItem.moleSections) { item in
                 sidebarRow(item)
             }
@@ -42,23 +36,21 @@ struct RootView: View {
     }
 
     private func sidebarRow(_ item: SidebarItem) -> some View {
-        Label(item.title(localization), systemImage: item.symbolName)
+        Label(item.title(model.l10n), systemImage: item.symbolName)
             .tag(item)
     }
 
     @ViewBuilder
     private var detail: some View {
-        switch shell.selection {
+        switch model.selection {
         case .settings:
-            SettingsView(settings: settings, probe: probe)
+            SettingsView()
         case .history:
             HistoryView()
-        case .clean, .apps, .optimize, .analyze, .status:
-            SectionPlaceholderView(item: shell.selection)
+        case .status:
+            StatusView()
+        case .clean, .apps, .optimize, .analyze:
+            SectionPlaceholderView(item: model.selection)
         }
     }
-}
-
-private final class ShellModel: ObservableObject {
-    @Published var selection: SidebarItem = .clean
 }

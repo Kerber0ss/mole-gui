@@ -46,3 +46,73 @@
 "operation.skipped" = "Skipped";
 "operation.failedItems" = "Failed";
 "operation.failedHeadline" = "The operation failed";
+
+/* Status section */
+"status.idle" = "Monitoring has not started.";
+"status.connecting" = "Connecting to the Mole stream…";
+"status.live" = "Streaming";
+"status.reconnecting" = "Stream ended; reconnecting…";
+"status.failed" = "The status stream failed.";
+"status.stopped" = "Monitoring stopped.";
+"status.waiting" = "Waiting for the first sample…";
+
+/* Metrics */
+"metric.cpu" = "CPU";
+"metric.cpu.load" = "Load %.2f, %.2f, %.2f";
+"metric.memory" = "Memory";
+"metric.memory.used" = "%@ of %@ used";
+"metric.swap" = "Swap";
+"metric.swap.used" = "%@ of %@ used";
+"metric.swap.none" = "No swap in use.";
+"metric.disk.used" = "%@ of %@ used";
+"metric.disk.external" = "external";
+"metric.network" = "Network";
+"metric.network.subtitle" = "Combined receive / send rate";
+"metric.battery" = "Battery";
+"metric.battery.timeLeft" = "Time left: %@";
+"battery.status.charging" = "Charging";
+"battery.status.discharging" = "Discharging";
+"battery.status.acPower" = "AC power";
+"battery.health.good" = "Good";
+"metric.processes" = "Processes";
+"metric.processes.subtitle" = "Running right now";
+"metric.temperatures" = "Temperatures";
+"metric.temp.cpu" = "CPU %@";
+"metric.temp.gpu" = "GPU %@";
+"metric.temp.battery" = "Battery %@";
+"metric.temp.fan" = "Fan %@ rpm";
+
+/* Charts and processes */
+"chart.cpu" = "CPU over time";
+"chart.memory" = "Memory used over time";
+"chart.network" = "Network traffic over time";
+"processes.title" = "Top processes";
+
+/* Menu bar */
+"menu.openGUI" = "Open Mole GUI";
+"menu.diskMap" = "Disk Map (Analyze)";
+"menu.quit" = "Quit Mole GUI";
+"menu.launchAtLogin" = "Launch at login";
+"menu.launchAtLoginNote" = "macOS may require Mole GUI to be moved to the Applications folder before it can launch at login.";
+"menu.quickScan" = "Quick scan";
+"menu.quickScanRunning" = "Scanning…";
+"menu.quickScanAgain" = "Scan again";
+"menu.quickScanClose" = "Close";
+"menu.quickScanHint" = "Runs mo clean --dry-run and shows the captured preview.";
+"menu.quickScanNote" = "Dry run only: nothing is deleted. It may refresh Mole's clean-list export as a side effect.";
+
+/* Quick scan failures */
+"quickscan.unavailable" = "Mole CLI was not found.";
+"quickscan.timedOut" = "The quick scan timed out.";
+"quickscan.failed" = "The quick scan failed: %@";
+"quickscan.launch" = "Could not launch Mole: %@";
+"quickscan.generic" = "The quick scan did not complete.";
+
+/* Monitoring and system settings */
+"settings.monitoring" = "Monitoring";
+"settings.interval" = "Update interval";
+"settings.interval.every" = "Every %@ s";
+"settings.metricsFooter" = "The choice shapes both the Status pane and the menu bar.";
+"settings.system" = "System";
+"settings.showInDock" = "Show in Dock";
+"settings.quit" = "Quit Mole GUI";

@@ -46,3 +46,73 @@
 "operation.skipped" = "Пропущено";
 "operation.failedItems" = "Ошибки";
 "operation.failedHeadline" = "Операция завершилась ошибкой";
+
+/* Раздел Status */
+"status.idle" = "Наблюдение ещё не запущено.";
+"status.connecting" = "Подключение к потоку Mole…";
+"status.live" = "Поток активен";
+"status.reconnecting" = "Поток завершился; переподключение…";
+"status.failed" = "Поток состояния завершился ошибкой.";
+"status.stopped" = "Наблюдение остановлено.";
+"status.waiting" = "Ожидание первого снимка…";
+
+/* Показатели */
+"metric.cpu" = "CPU";
+"metric.cpu.load" = "Загрузка %.2f, %.2f, %.2f";
+"metric.memory" = "Память";
+"metric.memory.used" = "Использовано %@ из %@";
+"metric.swap" = "Swap";
+"metric.swap.used" = "Использовано %@ из %@";
+"metric.swap.none" = "Swap не используется.";
+"metric.disk.used" = "Занято %@ из %@";
+"metric.disk.external" = "внешний";
+"metric.network" = "Сеть";
+"metric.network.subtitle" = "Суммарная скорость приёма / передачи";
+"metric.battery" = "Батарея";
+"metric.battery.timeLeft" = "Осталось: %@";
+"battery.status.charging" = "Заряжается";
+"battery.status.discharging" = "Разряжается";
+"battery.status.acPower" = "От адаптера";
+"battery.health.good" = "Норма";
+"metric.processes" = "Процессы";
+"metric.processes.subtitle" = "Запущено сейчас";
+"metric.temperatures" = "Температуры";
+"metric.temp.cpu" = "CPU %@";
+"metric.temp.gpu" = "GPU %@";
+"metric.temp.battery" = "Батарея %@";
+"metric.temp.fan" = "Вентилятор %@ об/мин";
+
+/* Графики и процессы */
+"chart.cpu" = "CPU во времени";
+"chart.memory" = "Использование памяти во времени";
+"chart.network" = "Сетевой трафик во времени";
+"processes.title" = "Крупнейшие процессы";
+
+/* Меню-бар */
+"menu.openGUI" = "Открыть Mole GUI";
+"menu.diskMap" = "Карта диска (Analyze)";
+"menu.quit" = "Выйти из Mole GUI";
+"menu.launchAtLogin" = "Запускать при входе";
+"menu.launchAtLoginNote" = "Чтобы macOS разрешала автозапуск, Mole GUI может потребоваться переместить в папку «Программы».";
+"menu.quickScan" = "Быстрое сканирование";
+"menu.quickScanRunning" = "Сканирование…";
+"menu.quickScanAgain" = "Сканировать снова";
+"menu.quickScanClose" = "Закрыть";
+"menu.quickScanHint" = "Запускает mo clean --dry-run и показывает захваченный предпросмотр.";
+"menu.quickScanNote" = "Только предпросмотр: ничего не удаляется. Побочный эффект — может обновить экспорт clean-list у Mole.";
+
+/* Ошибки быстрого сканирования */
+"quickscan.unavailable" = "Mole CLI не найден.";
+"quickscan.timedOut" = "Быстрое сканирование превысило время ожидания.";
+"quickscan.failed" = "Быстрое сканирование завершилось ошибкой: %@";
+"quickscan.launch" = "Не удалось запустить Mole: %@";
+"quickscan.generic" = "Быстрое сканирование не завершилось.";
+
+/* Наблюдение и система */
+"settings.monitoring" = "Наблюдение";
+"settings.interval" = "Интервал обновления";
+"settings.interval.every" = "Каждые %@ с";
+"settings.metricsFooter" = "Выбор влияет и на раздел Status, и на меню-бар.";
+"settings.system" = "Система";
+"settings.showInDock" = "Показывать в Dock";
+"settings.quit" = "Выйти из Mole GUI";
