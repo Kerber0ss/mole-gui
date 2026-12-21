@@ -8,6 +8,8 @@ uniffi::setup_scaffolding!();
 pub enum MoleError {
     #[error("Expected an absolute path to Mole")]
     RelativePath,
+    #[error("Mole executable was not found")]
+    NotFound,
     #[error("Could not launch Mole: {detail}")]
     Launch { detail: String },
     #[error("Mole version check was cancelled")]
@@ -63,8 +65,14 @@ async fn read_version(executable: String) -> Result<String, MoleError> {
     let output = timeout(Duration::from_secs(10), command.output())
         .await
         .map_err(|_| MoleError::TimedOut)?
-        .map_err(|error| MoleError::Launch {
-            detail: error.to_string(),
+        .map_err(|error| {
+            if error.kind() == std::io::ErrorKind::NotFound {
+                MoleError::NotFound
+            } else {
+                MoleError::Launch {
+                    detail: error.to_string(),
+                }
+            }
         })?;
 
     if !output.status.success() {

@@ -43,6 +43,15 @@ struct BridgeCheck {
             }
         }
 
+        do {
+            _ = try await checkMoleVersion(
+                executable: directory.appendingPathComponent("missing-mo").path
+            )
+            throw CheckFailure(description: "Expected NotFound for a missing executable")
+        } catch MoleError.NotFound {
+            // The interface maps a missing executable to its "not installed" state.
+        }
+
         let slowProbe = try fixture(
             "slow",
             script: """
@@ -69,7 +78,7 @@ struct BridgeCheck {
             _ = try await task.value
             throw CheckFailure(description: "Expected CancellationError")
         } catch is CancellationError {
-            print("Swift–Rust bridge passed: version, typed error, cancellation and child exit.")
+            print("Swift–Rust bridge passed: version, typed error, missing executable, cancellation and child exit.")
         }
     }
 

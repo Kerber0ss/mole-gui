@@ -1,0 +1,48 @@
+/* Sidebar */
+"sidebar.settings" = "Settings";
+"sidebar.history" = "History";
+
+/* Settings */
+"settings.language" = "Language";
+"settings.language.system" = "System";
+"settings.appearance" = "Appearance";
+"settings.appearance.system" = "System";
+"settings.appearance.light" = "Light";
+"settings.appearance.dark" = "Dark";
+"settings.moleCli" = "Mole CLI";
+"settings.checkAgain" = "Check again";
+
+/* Mole CLI probe */
+"probe.checking" = "Checking Mole CLI…";
+"probe.installed" = "Mole %@ detected";
+"probe.unavailable" = "Mole CLI was not found on this Mac.";
+"probe.failed" = "Mole check failed";
+"probe.error.launch" = "Could not launch Mole: %@";
+"probe.error.timedOut" = "The Mole check timed out.";
+"probe.error.missingVersion" = "Mole did not report a version.";
+"probe.error.generic" = "The Mole check did not complete.";
+
+/* Sections and history */
+"section.notConnected" = "This section is not connected yet.";
+"history.empty" = "No operations recorded yet.";
+
+/* Shared operation workflow */
+"operation.preview" = "Preview";
+"operation.loading" = "Loading preview…";
+"operation.apply" = "Apply…";
+"operation.cancel" = "Cancel";
+"operation.confirm.message" = "Apply the previewed items? Cancelling leaves everything unchanged.";
+"operation.confirm.apply" = "Apply";
+"operation.confirm.cancel" = "Cancel";
+"operation.cancelling" = "Cancelling…";
+"operation.cancelNotice" = "Cancellation does not roll back changes already made.";
+"operation.done" = "Done";
+"operation.reload" = "Reload preview";
+"operation.tryAgain" = "Try again";
+"operation.emptyPreview" = "The preview listed no items.";
+"operation.progress" = "%1$d of %2$d";
+"operation.progress.label" = "Apply progress";
+"operation.applied" = "Applied";
+"operation.skipped" = "Skipped";
+"operation.failedItems" = "Failed";
+"operation.failedHeadline" = "The operation failed";

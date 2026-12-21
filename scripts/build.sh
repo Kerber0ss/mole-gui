@@ -30,15 +30,30 @@ mkdir -p "$bindings" "$app/Contents/MacOS"
         "$rust_dir/libmole_core.dylib" --language swift --out-dir "$bindings" --no-format
 )
 
+swift_sources=(
+    MoleGUI/App/MoleGUIApp.swift
+    MoleGUI/Services/Localization.swift
+    MoleGUI/Services/Settings.swift
+    MoleGUI/Services/MoleCLI.swift
+    MoleGUI/ViewModels/OperationFlow.swift
+    MoleGUI/Views/RootView.swift
+    MoleGUI/Views/SectionViews.swift
+    MoleGUI/Views/SettingsView.swift
+    MoleGUI/Components/OperationPanel.swift
+)
 swift_flags=(
     -target "$swift_target" -sdk "$sdk" -parse-as-library
     -import-objc-header "$bindings/mole_coreFFI.h"
 )
 # The imported header makes the UniFFI functions available without installing a module.
 xcrun swiftc "${swift_flags[@]}" -module-name MoleGUI \
-    MoleGUI/App/MoleGUIApp.swift MoleGUI/Services/MoleCLI.swift "$bindings/mole_core.swift" "$library" \
+    "${swift_sources[@]}" "$bindings/mole_core.swift" "$library" \
     -o "$app/Contents/MacOS/MoleGUI"
 cp MoleGUI/App/Info.plist "$app/Contents/Info.plist"
+# Pack the localization tables next to the executable so the Command Line Tools
+# build needs no Xcode resource pipeline.
+mkdir -p "$app/Contents/Resources"
+cp -R MoleGUI/Resources/. "$app/Contents/Resources/"
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 
@@ -47,6 +62,15 @@ if [[ "${1:-}" == "--check" ]]; then
         tests/BridgeCheck.swift MoleGUI/Services/MoleCLI.swift "$bindings/mole_core.swift" "$library" \
         -o "$build_dir/bridge-check"
     "$build_dir/bridge-check"
+
+    # The workflow check exercises the shared preview/confirm/apply state
+    # machine against isolated fixture data, without SwiftUI or the real CLI.
+    xcrun swiftc -target "$swift_target" -sdk "$sdk" -parse-as-library \
+        -module-name WorkflowCheck \
+        tests/WorkflowCheck.swift MoleGUI/ViewModels/OperationFlow.swift \
+        MoleGUI/Services/Settings.swift MoleGUI/Services/Localization.swift \
+        -o "$build_dir/workflow-check"
+    "$build_dir/workflow-check" MoleGUI/Resources
 fi
 
 echo "$app"

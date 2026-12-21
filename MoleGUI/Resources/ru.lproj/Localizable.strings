@@ -1,0 +1,48 @@
+/* Боковая панель */
+"sidebar.settings" = "Настройки";
+"sidebar.history" = "История";
+
+/* Настройки */
+"settings.language" = "Язык";
+"settings.language.system" = "Системный";
+"settings.appearance" = "Оформление";
+"settings.appearance.system" = "Системное";
+"settings.appearance.light" = "Светлая";
+"settings.appearance.dark" = "Тёмная";
+"settings.moleCli" = "Mole CLI";
+"settings.checkAgain" = "Проверить снова";
+
+/* Проверка Mole CLI */
+"probe.checking" = "Проверка Mole CLI…";
+"probe.installed" = "Mole %@ обнаружен";
+"probe.unavailable" = "Mole CLI не найден на этом Mac.";
+"probe.failed" = "Не удалось проверить Mole";
+"probe.error.launch" = "Не удалось запустить Mole: %@";
+"probe.error.timedOut" = "Проверка Mole превысила время ожидания.";
+"probe.error.missingVersion" = "Mole не сообщил свою версию.";
+"probe.error.generic" = "Проверка Mole не завершилась.";
+
+/* Разделы и история */
+"section.notConnected" = "Раздел пока не подключён.";
+"history.empty" = "Пока нет записанных операций.";
+
+/* Общий интерфейс операций */
+"operation.preview" = "Предпросмотр";
+"operation.loading" = "Загрузка предпросмотра…";
+"operation.apply" = "Применить…";
+"operation.cancel" = "Отмена";
+"operation.confirm.message" = "Применить объекты из предпросмотра? Отмена оставит всё без изменений.";
+"operation.confirm.apply" = "Применить";
+"operation.confirm.cancel" = "Отмена";
+"operation.cancelling" = "Отмена…";
+"operation.cancelNotice" = "Отмена не откатывает уже внесённые изменения.";
+"operation.done" = "Готово";
+"operation.reload" = "Обновить предпросмотр";
+"operation.tryAgain" = "Повторить";
+"operation.emptyPreview" = "Предпросмотр не содержит объектов.";
+"operation.progress" = "%1$d из %2$d";
+"operation.progress.label" = "Ход применения";
+"operation.applied" = "Применено";
+"operation.skipped" = "Пропущено";
+"operation.failedItems" = "Ошибки";
+"operation.failedHeadline" = "Операция завершилась ошибкой";
