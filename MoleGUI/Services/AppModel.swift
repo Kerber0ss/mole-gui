@@ -17,6 +17,9 @@ final class AppModel: ObservableObject {
     let quickScan = QuickScanModel()
     let loginItem = LoginItemModel()
     let analyze = AnalyzeModel()
+    /// The local report history; shared with Clean so its records show up.
+    let history = HistoryModel()
+    let clean: CleanModel
 
     /// The selected sidebar section. The menu bar sets this before opening the
     /// main window on a section.
@@ -29,12 +32,15 @@ final class AppModel: ObservableObject {
     private var cancellables: Set<AnyCancellable> = []
 
     init() {
+        clean = CleanModel(history: history)
         forward(settings.objectWillChange)
         forward(monitor.objectWillChange)
         forward(quickScan.objectWillChange)
         forward(probe.objectWillChange)
         forward(loginItem.objectWillChange)
         forward(analyze.objectWillChange)
+        forward(history.objectWillChange)
+        forward(clean.objectWillChange)
     }
 
     /// Called once when the first scene appears. Idempotent.

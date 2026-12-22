@@ -157,3 +157,57 @@
 "analyze.trash.symlink" = "Символические ссылки в Корзину не переносит.";
 "analyze.trash.changed" = "Объект изменился с момента скана; каталог пересканирован.";
 "analyze.trash.failed" = "Не удалось переместить объект в Корзину: %@";
+
+/* Раздел Clean */
+"clean.heading" = "Очистка";
+"clean.idle" = "Запустите предпросмотр, чтобы увидеть, что очистит Mole.";
+"clean.rescan" = "Обновить";
+"clean.cancelled" = "Сканирование очистки отменено.";
+"clean.previewAgain" = "Предпросмотр снова";
+"clean.previewSummary" = "%1$@ потенциально · объектов: %2$d";
+"clean.staleList" = "Список целей устарел — Mole не обновил его во время этого запуска. Запустите предпросмотр снова, чтобы увидеть сгруппированные объекты.";
+"clean.empty" = "Mole ничего не нашёл для очистки.";
+"clean.inTrash" = "В Корзине — Mole GUI не применяет";
+"clean.protect" = "Защитить";
+"clean.unprotect" = "Убрать из исключений";
+"clean.exclusions" = "Исключения (whitelist)";
+"clean.exclusionsEmpty" = "Нет активных шаблонов.";
+"clean.builtinPattern" = "Встроенный";
+"clean.cliOutput" = "Вывод CLI";
+"clean.confirmNote" = "Подтверждённые объекты перемещаются в Корзину; место освободится после её очистки, а очистка Корзины необратима. Объекты из Корзины и защищённые пути не применяются.";
+"clean.apply.failed" = "Не удалось переместить в Корзину: %@";
+"clean.error.unavailable" = "Mole CLI не найден.";
+"clean.error.timedOut" = "Сканирование очистки превысило время ожидания.";
+"clean.error.failed" = "Mole не смог выполнить предпросмотр очистки: %@";
+"clean.error.launch" = "Не удалось запустить Mole: %@";
+"clean.error.generic" = "Сканирование очистки не завершилось.";
+"clean.skip.relativePath" = "путь не абсолютный или не стандартизуемый";
+"clean.skip.missing" = "объект исчез";
+"clean.skip.symlink" = "символические ссылки в Корзину не переносит";
+"clean.skip.protected" = "защищённое системное расположение";
+"clean.skip.trash" = "внутри Корзины";
+"clean.skip.changed" = "объект изменился с момента предпросмотра; обновите его";
+"clean.skip.whitelisted" = "покрыт шаблоном whitelist";
+
+/* Раздел History */
+"history.local" = "Локальные отчёты";
+"history.refresh" = "Обновить";
+"history.clearLocal" = "Очистить локальную";
+"history.clearConfirm" = "Удалить все локально записанные отчёты? История самого Mole не затрагивается.";
+"history.record.summary" = "объектов: %1$d · применено: %2$d · пропущено: %3$d · ошибок: %4$d";
+"history.record.size" = "Объём: %1$@";
+"history.details" = "Подробности";
+"history.section.clean" = "Очистка";
+"history.status.preview" = "Предпросмотр";
+"history.status.applied" = "Применено";
+"history.status.cancelled" = "Отменено";
+"history.status.failed" = "Ошибка";
+"history.status.partial" = "Частично";
+"history.mole" = "История Mole";
+"history.moleLoading" = "Чтение истории Mole…";
+"history.mole.empty" = "У Mole нет записанных сессий и удалений.";
+"history.mole.counts" = "сессий: %1$d · удалений: %2$d";
+"history.mole.logOperations" = "Журнал операций";
+"history.mole.logDeletions" = "Журнал удалений";
+"history.storeError" = "Локальная история завершилась ошибкой: %@";
+"history.moleError" = "История Mole завершилась ошибкой: %@";

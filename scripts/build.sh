@@ -38,15 +38,18 @@ swift_sources=(
     MoleGUI/Services/StatusMonitor.swift
     MoleGUI/Services/QuickScan.swift
     MoleGUI/Services/LoginItem.swift
+    MoleGUI/Services/HistoryModel.swift
     MoleGUI/Services/AppModel.swift
     MoleGUI/Components/TreemapLayout.swift
     MoleGUI/ViewModels/OperationFlow.swift
     MoleGUI/ViewModels/AnalyzeModel.swift
+    MoleGUI/ViewModels/CleanModel.swift
     MoleGUI/Views/RootView.swift
     MoleGUI/Views/SectionViews.swift
     MoleGUI/Views/SettingsView.swift
     MoleGUI/Views/StatusView.swift
     MoleGUI/Views/AnalyzeView.swift
+    MoleGUI/Views/CleanView.swift
     MoleGUI/MenuBar/MenuBarView.swift
     MoleGUI/Components/OperationPanel.swift
 )
@@ -116,6 +119,26 @@ if [[ "${1:-}" == "--check" ]]; then
         "$build_dir/analyze-check" MoleGUI/Resources ${check_extra[@]+"${check_extra[@]}"}
     else
         "$build_dir/analyze-check" MoleGUI/Resources
+    fi
+
+    # The clean check drives the clean model and the local history store
+    # against stubbed CLI scripts and isolated fixture data: fresh, stale and
+    # missing target lists, non-zero exit, cancellation, protect/unprotect,
+    # the apply-time safety rules, a real Trash move of temp files only, the
+    # SQLite history and the localization tables. No real CLI unless
+    # --live is passed manually (the dry run is read-only either way).
+    xcrun swiftc -target "$swift_target" -sdk "$sdk" -parse-as-library \
+        -import-objc-header "$bindings/mole_coreFFI.h" \
+        -module-name CleanCheck \
+        tests/CleanCheck.swift MoleGUI/ViewModels/CleanModel.swift \
+        MoleGUI/ViewModels/OperationFlow.swift MoleGUI/Services/HistoryModel.swift \
+        MoleGUI/Services/Localization.swift MoleGUI/Services/MoleCLI.swift \
+        "$bindings/mole_core.swift" "$library" \
+        -o "$build_dir/clean-check"
+    if [[ ${#check_extra[@]} -gt 0 ]]; then
+        "$build_dir/clean-check" MoleGUI/Resources ${check_extra[@]+"${check_extra[@]}"}
+    else
+        "$build_dir/clean-check" MoleGUI/Resources
     fi
 fi
 

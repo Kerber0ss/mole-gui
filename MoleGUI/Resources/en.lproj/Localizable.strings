@@ -157,3 +157,57 @@
 "analyze.trash.symlink" = "Symbolic links are not moved to the Trash.";
 "analyze.trash.changed" = "The item changed since the scan; the folder was rescanned.";
 "analyze.trash.failed" = "Could not move the item to the Trash: %@";
+
+/* Clean section */
+"clean.heading" = "Clean";
+"clean.idle" = "Run the preview to see what Mole would clean.";
+"clean.rescan" = "Rescan";
+"clean.cancelled" = "The clean scan was cancelled.";
+"clean.previewAgain" = "Preview again";
+"clean.previewSummary" = "%1$@ potential · %2$d items";
+"clean.staleList" = "The target list is stale — Mole did not refresh it during this run. Run the preview again to see the grouped items.";
+"clean.empty" = "Mole found nothing to clean.";
+"clean.inTrash" = "In the Trash — not applied by Mole GUI";
+"clean.protect" = "Protect";
+"clean.unprotect" = "Remove from exclusions";
+"clean.exclusions" = "Exclusions (whitelist)";
+"clean.exclusionsEmpty" = "No active patterns.";
+"clean.builtinPattern" = "Built-in";
+"clean.cliOutput" = "CLI output";
+"clean.confirmNote" = "Confirmed objects move to the Trash; space frees up after the Trash is emptied, and emptying the Trash is irreversible. Trash items and protected paths are not applied.";
+"clean.apply.failed" = "Could not move to the Trash: %@";
+"clean.error.unavailable" = "Mole CLI was not found.";
+"clean.error.timedOut" = "The clean scan timed out.";
+"clean.error.failed" = "Mole could not run the clean preview: %@";
+"clean.error.launch" = "Could not launch Mole: %@";
+"clean.error.generic" = "The clean scan did not complete.";
+"clean.skip.relativePath" = "the path is not absolute or not standardizable";
+"clean.skip.missing" = "the object is gone";
+"clean.skip.symlink" = "symbolic links are not moved to the Trash";
+"clean.skip.protected" = "protected system location";
+"clean.skip.trash" = "inside the Trash";
+"clean.skip.changed" = "the object changed since the preview; refresh it";
+"clean.skip.whitelisted" = "covered by a whitelist pattern";
+
+/* History section */
+"history.local" = "Local reports";
+"history.refresh" = "Refresh";
+"history.clearLocal" = "Clear local";
+"history.clearConfirm" = "Delete all locally recorded reports? Mole's own history is not touched.";
+"history.record.summary" = "%1$d items · %2$d applied · %3$d skipped · %4$d failed";
+"history.record.size" = "Volume: %1$@";
+"history.details" = "Details";
+"history.section.clean" = "Clean";
+"history.status.preview" = "Preview";
+"history.status.applied" = "Applied";
+"history.status.cancelled" = "Cancelled";
+"history.status.failed" = "Failed";
+"history.status.partial" = "Partial";
+"history.mole" = "Mole history";
+"history.moleLoading" = "Reading Mole's history…";
+"history.mole.empty" = "Mole has no recorded sessions or deletions.";
+"history.mole.counts" = "%1$d sessions · %2$d deletions";
+"history.mole.logOperations" = "Operations log";
+"history.mole.logDeletions" = "Deletions log";
+"history.storeError" = "Local history failed: %@";
+"history.moleError" = "Mole history failed: %@";

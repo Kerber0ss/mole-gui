@@ -9,6 +9,14 @@ import SwiftUI
 /// confirmation step never applies anything by itself.
 struct OperationPanel: View {
     @ObservedObject var controller: OperationController
+    /// When false the panel skips its own item list: the host view draws a
+    /// richer one (Clean groups items by category and marks the ones the
+    /// interface will not apply). The heading, summary, confirmation,
+    /// progress and report stay.
+    var showsPreviewItems: Bool = true
+    /// An extra warning shown inside the confirmation card (Clean: the Trash
+    /// semantics). `nil` keeps the generic confirmation text alone.
+    var confirmNote: String? = nil
     @Environment(\.l10n) private var l10n
 
     var body: some View {
@@ -82,7 +90,11 @@ struct OperationPanel: View {
                 Text(summary)
                     .foregroundStyle(.secondary)
             }
-            if preview.items.isEmpty {
+            if !showsPreviewItems {
+                // The host view lists the items itself (Clean: grouped by
+                // category with per-item actions).
+                EmptyView()
+            } else if preview.items.isEmpty {
                 Text(l10n.string("operation.emptyPreview"))
                     .foregroundStyle(.secondary)
             } else {
@@ -124,6 +136,11 @@ struct OperationPanel: View {
     private var confirmationCard: some View {
         VStack(alignment: .leading, spacing: 10) {
             Text(l10n.string("operation.confirm.message"))
+            if let confirmNote {
+                Text(confirmNote)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
             HStack {
                 Button(l10n.string("operation.confirm.cancel")) {
                     controller.cancelConfirmation()

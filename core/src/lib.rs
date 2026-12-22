@@ -5,7 +5,26 @@ use tokio::{process::Command, sync::watch, time::timeout};
 uniffi::setup_scaffolding!();
 
 pub mod analyze;
+pub mod clean;
+pub mod history;
 pub mod monitor;
+
+/// Homebrew and the system paths the Mole children receive. Shared by the
+/// clean scan and the history export; the analyze module keeps its own copy.
+pub(crate) const CHILD_PATH: &str =
+    "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
+
+/// A failed child launch: a missing executable is `NotFound`, anything else
+/// carries the IO detail.
+pub(crate) fn launch_error(error: std::io::Error) -> MoleError {
+    if error.kind() == std::io::ErrorKind::NotFound {
+        MoleError::NotFound
+    } else {
+        MoleError::Launch {
+            detail: error.to_string(),
+        }
+    }
+}
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum MoleError {
@@ -27,6 +46,8 @@ pub enum MoleError {
     InvalidPath { detail: String },
     #[error("Mole returned unreadable analyze output: {detail}")]
     Parse { detail: String },
+    #[error("Local storage failed: {detail}")]
+    Storage { detail: String },
 }
 
 #[derive(uniffi::Object)]
