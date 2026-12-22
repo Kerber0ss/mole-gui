@@ -45,6 +45,7 @@ swift_sources=(
     MoleGUI/ViewModels/AnalyzeModel.swift
     MoleGUI/ViewModels/CleanModel.swift
     MoleGUI/ViewModels/AppsModel.swift
+    MoleGUI/ViewModels/OptimizeModel.swift
     MoleGUI/Views/RootView.swift
     MoleGUI/Views/SectionViews.swift
     MoleGUI/Views/SettingsView.swift
@@ -52,6 +53,7 @@ swift_sources=(
     MoleGUI/Views/AnalyzeView.swift
     MoleGUI/Views/CleanView.swift
     MoleGUI/Views/AppsView.swift
+    MoleGUI/Views/OptimizeView.swift
     MoleGUI/MenuBar/MenuBarView.swift
     MoleGUI/Components/OperationPanel.swift
 )
@@ -166,6 +168,30 @@ if [[ "${1:-}" == "--check" ]]; then
         "$build_dir/apps-check" MoleGUI/Resources ${check_extra[@]+"${check_extra[@]}"}
     else
         "$build_dir/apps-check" MoleGUI/Resources
+    fi
+
+    # The optimize check drives the optimize model and the report workflow
+    # against stubbed CLI scripts and the packaged fixture: the dry-run
+    # fixture through the real Rust bridge (19 tasks, notes, summary, ANSI),
+    # a non-zero apply exit whose report survives, a failed run with nothing
+    # to parse, empty output, cancellation reaping the child (also through
+    # the panel's cancel phase), the report classification
+    # (applied/unchanged/skipped/failed), the SQLite history with section
+    # optimize and the localization tables. No real CLI unless --live is
+    # passed manually (the live check is a read-only `mo optimize --dry-run`;
+    # a real apply never runs in the checks).
+    xcrun swiftc -target "$swift_target" -sdk "$sdk" -parse-as-library \
+        -import-objc-header "$bindings/mole_coreFFI.h" \
+        -module-name OptimizeCheck \
+        tests/OptimizeCheck.swift MoleGUI/ViewModels/OptimizeModel.swift \
+        MoleGUI/ViewModels/OperationFlow.swift MoleGUI/Services/HistoryModel.swift \
+        MoleGUI/Services/Localization.swift MoleGUI/Services/MoleCLI.swift \
+        "$bindings/mole_core.swift" "$library" \
+        -o "$build_dir/optimize-check"
+    if [[ ${#check_extra[@]} -gt 0 ]]; then
+        "$build_dir/optimize-check" MoleGUI/Resources ${check_extra[@]+"${check_extra[@]}"}
+    else
+        "$build_dir/optimize-check" MoleGUI/Resources
     fi
 fi
 

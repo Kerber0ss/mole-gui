@@ -9,6 +9,7 @@ pub mod apps;
 pub mod clean;
 pub mod history;
 pub mod monitor;
+pub mod optimize;
 
 /// Homebrew and the system paths the Mole children receive. Shared by the
 /// clean scan, the apps invocations and the history export; the analyze

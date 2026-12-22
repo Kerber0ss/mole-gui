@@ -288,6 +288,8 @@ private struct HistoryRecordRow: View {
             return l10n.string("history.section.clean")
         case "apps":
             return l10n.string("history.section.apps")
+        case "optimize":
+            return l10n.string("history.section.optimize")
         default:
             return section
         }

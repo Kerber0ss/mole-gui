@@ -226,6 +226,32 @@
 "apps.skip.cask" = "Homebrew Cask — Mole GUI moves nothing for Casks";
 "apps.skip.running" = "the app is running; quit it before removing";
 
+/* Optimize section */
+"optimize.heading" = "Optimize";
+"optimize.idle" = "Run the preview to see what Mole would optimize.";
+"optimize.rescan" = "Rescan";
+"optimize.cancelled" = "The optimize scan was cancelled.";
+"optimize.previewAgain" = "Preview again";
+"optimize.empty" = "Mole found nothing to optimize.";
+"optimize.diagnostics" = "System health and diagnosis";
+"optimize.summary" = "CLI summary";
+"optimize.cliOutput" = "CLI output";
+"optimize.effectsNote" = "The preview changes nothing. Applying runs the whole task set — individual tasks cannot be selected. Some tasks need administrator rights: Mole asks for the password itself, and tasks that need sudo are skipped when it is refused. Caches and indexes may be rebuilt, and cancelling does not roll back tasks already done.";
+"optimize.confirmNote" = "Applying runs the whole task set in one Mole operation; individual tasks cannot be selected. Mole asks for the administrator password itself when a task needs sudo; refused tasks are skipped. Caches and indexes may be rebuilt, and cancelling does not roll back tasks already done.";
+"optimize.summaryHeuristicNote" = "The per-task applied/unchanged split in the report is inferred from the CLI's text; this summary is the authoritative count.";
+"optimize.unrecognized" = "Mole returned output this build does not recognize.";
+"optimize.apply.exitNotice" = "Mole exited with status %@.";
+"optimize.apply.stderrNotice" = "Mole warned: %@";
+"optimize.error.unavailable" = "Mole CLI was not found.";
+"optimize.error.timedOut" = "The optimize scan timed out.";
+"optimize.error.failed" = "Mole could not run the optimize operation: %@";
+"optimize.error.launch" = "Could not launch Mole: %@";
+"optimize.error.generic" = "The optimize scan did not complete.";
+"optimize.skip.unchanged" = "unchanged";
+"optimize.skip.needsAttention" = "needs attention: %@";
+"optimize.skip.unavailable" = "unavailable: %@";
+"optimize.skip.planned" = "not executed: %@";
+
 /* History section */
 "history.local" = "Local reports";
 "history.refresh" = "Refresh";
@@ -236,6 +262,7 @@
 "history.details" = "Details";
 "history.section.clean" = "Clean";
 "history.section.apps" = "Apps";
+"history.section.optimize" = "Optimize";
 "history.status.preview" = "Preview";
 "history.status.applied" = "Applied";
 "history.status.cancelled" = "Cancelled";

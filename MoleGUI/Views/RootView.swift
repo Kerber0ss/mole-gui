@@ -56,7 +56,7 @@ struct RootView: View {
         case .apps:
             AppsView()
         case .optimize:
-            SectionPlaceholderView(item: model.selection)
+            OptimizeView()
         }
     }
 }

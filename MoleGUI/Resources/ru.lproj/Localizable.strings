@@ -226,6 +226,32 @@
 "apps.skip.cask" = "Homebrew Cask — Mole GUI не переносит Cask";
 "apps.skip.running" = "приложение запущено; перед удалением выйдите из него";
 
+/* Раздел Optimize */
+"optimize.heading" = "Оптимизация";
+"optimize.idle" = "Запустите предпросмотр, чтобы увидеть, что оптимизирует Mole.";
+"optimize.rescan" = "Обновить";
+"optimize.cancelled" = "Сканирование оптимизации отменено.";
+"optimize.previewAgain" = "Предпросмотр снова";
+"optimize.empty" = "Mole ничего не нашёл для оптимизации.";
+"optimize.diagnostics" = "Состояние системы и диагностика";
+"optimize.summary" = "Сводка CLI";
+"optimize.cliOutput" = "Вывод CLI";
+"optimize.effectsNote" = "Предпросмотр ничего не меняет. Применение запускает весь набор задач — отдельные выбрать нельзя. Часть задач требует прав администратора: пароль запрашивает сам Mole, а при отказе sudo-задачи пропускаются. Кэши и индексы могут перестраиваться, отмена не откатывает уже выполненные задачи.";
+"optimize.confirmNote" = "Применение запускает весь набор задач одной операцией Mole; отдельные выбрать нельзя. Пароль администратора запрашивает сам Mole; при отказе sudo-задачи пропускаются. Кэши и индексы могут перестраиваться, отмена не откатывает уже выполненные задачи.";
+"optimize.summaryHeuristicNote" = "Разделение по задачам applied/unchanged в отчёте выводится из текста CLI; авторитетна эта сводка.";
+"optimize.unrecognized" = "Mole вернул вывод, который эта сборка не распознаёт.";
+"optimize.apply.exitNotice" = "Mole завершился с состоянием %@.";
+"optimize.apply.stderrNotice" = "Mole предупредил: %@";
+"optimize.error.unavailable" = "Mole CLI не найден.";
+"optimize.error.timedOut" = "Сканирование оптимизации превысило время ожидания.";
+"optimize.error.failed" = "Mole не смог выполнить операцию оптимизации: %@";
+"optimize.error.launch" = "Не удалось запустить Mole: %@";
+"optimize.error.generic" = "Сканирование оптимизации не завершилось.";
+"optimize.skip.unchanged" = "без изменений";
+"optimize.skip.needsAttention" = "нужно внимание: %@";
+"optimize.skip.unavailable" = "недоступно: %@";
+"optimize.skip.planned" = "не выполнялось: %@";
+
 /* Раздел History */
 "history.local" = "Локальные отчёты";
 "history.refresh" = "Обновить";
@@ -236,6 +262,7 @@
 "history.details" = "Подробности";
 "history.section.clean" = "Очистка";
 "history.section.apps" = "Приложения";
+"history.section.optimize" = "Оптимизация";
 "history.status.preview" = "Предпросмотр";
 "history.status.applied" = "Применено";
 "history.status.cancelled" = "Отменено";

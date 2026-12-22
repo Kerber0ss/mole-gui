@@ -22,6 +22,7 @@ final class AppModel: ObservableObject {
     let history = HistoryModel()
     let clean: CleanModel
     let apps: AppsModel
+    let optimize: OptimizeModel
 
     /// The selected sidebar section. The menu bar sets this before opening the
     /// main window on a section.
@@ -36,6 +37,7 @@ final class AppModel: ObservableObject {
     init() {
         clean = CleanModel(history: history)
         apps = AppsModel(history: history)
+        optimize = OptimizeModel(history: history)
         forward(settings.objectWillChange)
         forward(monitor.objectWillChange)
         forward(quickScan.objectWillChange)
@@ -45,6 +47,7 @@ final class AppModel: ObservableObject {
         forward(history.objectWillChange)
         forward(clean.objectWillChange)
         forward(apps.objectWillChange)
+        forward(optimize.objectWillChange)
     }
 
     /// Called once when the first scene appears. Idempotent.
