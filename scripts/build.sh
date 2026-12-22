@@ -39,11 +39,14 @@ swift_sources=(
     MoleGUI/Services/QuickScan.swift
     MoleGUI/Services/LoginItem.swift
     MoleGUI/Services/AppModel.swift
+    MoleGUI/Components/TreemapLayout.swift
     MoleGUI/ViewModels/OperationFlow.swift
+    MoleGUI/ViewModels/AnalyzeModel.swift
     MoleGUI/Views/RootView.swift
     MoleGUI/Views/SectionViews.swift
     MoleGUI/Views/SettingsView.swift
     MoleGUI/Views/StatusView.swift
+    MoleGUI/Views/AnalyzeView.swift
     MoleGUI/MenuBar/MenuBarView.swift
     MoleGUI/Components/OperationPanel.swift
 )
@@ -64,6 +67,10 @@ codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 
 if [[ "${1:-}" == "--check" ]]; then
+    shift
+    # Extra flags (for example --live) are forwarded to the live-capable checks.
+    check_extra=("$@")
+
     xcrun swiftc "${swift_flags[@]}" -module-name BridgeCheck \
         tests/BridgeCheck.swift MoleGUI/Services/MoleCLI.swift "$bindings/mole_core.swift" "$library" \
         -o "$build_dir/bridge-check"
@@ -90,6 +97,26 @@ if [[ "${1:-}" == "--check" ]]; then
         "$bindings/mole_core.swift" "$library" \
         -o "$build_dir/status-check"
     "$build_dir/status-check" MoleGUI/Resources
+
+    # The analyze check covers the treemap layout geometry, the analyze model
+    # against stubbed CLI scripts (success, error, cancellation, stale results,
+    # drill-down) and fixture parsing through the real Rust bridge, plus the
+    # localization tables. No real CLI unless --live is passed manually.
+    xcrun swiftc -target "$swift_target" -sdk "$sdk" -parse-as-library \
+        -import-objc-header "$bindings/mole_coreFFI.h" \
+        -module-name AnalyzeCheck \
+        tests/AnalyzeCheck.swift MoleGUI/ViewModels/AnalyzeModel.swift \
+        MoleGUI/Components/TreemapLayout.swift MoleGUI/Services/Localization.swift \
+        MoleGUI/Services/MoleCLI.swift \
+        "$bindings/mole_core.swift" "$library" \
+        -o "$build_dir/analyze-check"
+    if [[ ${#check_extra[@]} -gt 0 ]]; then
+        # The ${arr[@]+...} form keeps an empty array safe under `set -u` on
+        # the bash 3.2 that ships with macOS.
+        "$build_dir/analyze-check" MoleGUI/Resources ${check_extra[@]+"${check_extra[@]}"}
+    else
+        "$build_dir/analyze-check" MoleGUI/Resources
+    fi
 fi
 
 echo "$app"

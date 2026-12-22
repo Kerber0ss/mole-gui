@@ -16,6 +16,7 @@ final class AppModel: ObservableObject {
     let probe = MoleProbeModel()
     let quickScan = QuickScanModel()
     let loginItem = LoginItemModel()
+    let analyze = AnalyzeModel()
 
     /// The selected sidebar section. The menu bar sets this before opening the
     /// main window on a section.
@@ -33,6 +34,7 @@ final class AppModel: ObservableObject {
         forward(quickScan.objectWillChange)
         forward(probe.objectWillChange)
         forward(loginItem.objectWillChange)
+        forward(analyze.objectWillChange)
     }
 
     /// Called once when the first scene appears. Idempotent.

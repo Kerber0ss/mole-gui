@@ -4,6 +4,7 @@ use tokio::{process::Command, sync::watch, time::timeout};
 
 uniffi::setup_scaffolding!();
 
+pub mod analyze;
 pub mod monitor;
 
 #[derive(Debug, thiserror::Error, uniffi::Error)]
@@ -22,6 +23,10 @@ pub enum MoleError {
     Failed { status: String, detail: String },
     #[error("Mole did not return a version")]
     MissingVersion,
+    #[error("Invalid path: {detail}")]
+    InvalidPath { detail: String },
+    #[error("Mole returned unreadable analyze output: {detail}")]
+    Parse { detail: String },
 }
 
 #[derive(uniffi::Object)]
@@ -142,7 +147,7 @@ pub async fn clean_preview(executable: String) -> Result<String, MoleError> {
 
 /// Remove ANSI escape sequences (CSI and OSC) so captured CLI text renders as
 /// plain text. Lone escapes are dropped; this targets the preview display only.
-fn strip_ansi(text: &str) -> String {
+pub(crate) fn strip_ansi(text: &str) -> String {
     let mut out = String::with_capacity(text.len());
     let mut chars = text.chars().peekable();
     while let Some(c) = chars.next() {
