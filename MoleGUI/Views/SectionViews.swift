@@ -286,6 +286,8 @@ private struct HistoryRecordRow: View {
         switch section {
         case "clean":
             return l10n.string("history.section.clean")
+        case "apps":
+            return l10n.string("history.section.apps")
         default:
             return section
         }

@@ -17,9 +17,11 @@ final class AppModel: ObservableObject {
     let quickScan = QuickScanModel()
     let loginItem = LoginItemModel()
     let analyze = AnalyzeModel()
-    /// The local report history; shared with Clean so its records show up.
+    /// The local report history; shared with Clean and Apps so their records
+    /// show up.
     let history = HistoryModel()
     let clean: CleanModel
+    let apps: AppsModel
 
     /// The selected sidebar section. The menu bar sets this before opening the
     /// main window on a section.
@@ -33,6 +35,7 @@ final class AppModel: ObservableObject {
 
     init() {
         clean = CleanModel(history: history)
+        apps = AppsModel(history: history)
         forward(settings.objectWillChange)
         forward(monitor.objectWillChange)
         forward(quickScan.objectWillChange)
@@ -41,6 +44,7 @@ final class AppModel: ObservableObject {
         forward(analyze.objectWillChange)
         forward(history.objectWillChange)
         forward(clean.objectWillChange)
+        forward(apps.objectWillChange)
     }
 
     /// Called once when the first scene appears. Idempotent.

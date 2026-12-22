@@ -5,12 +5,14 @@ use tokio::{process::Command, sync::watch, time::timeout};
 uniffi::setup_scaffolding!();
 
 pub mod analyze;
+pub mod apps;
 pub mod clean;
 pub mod history;
 pub mod monitor;
 
 /// Homebrew and the system paths the Mole children receive. Shared by the
-/// clean scan and the history export; the analyze module keeps its own copy.
+/// clean scan, the apps invocations and the history export; the analyze
+/// module keeps its own copy.
 pub(crate) const CHILD_PATH: &str =
     "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
 

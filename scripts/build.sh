@@ -44,12 +44,14 @@ swift_sources=(
     MoleGUI/ViewModels/OperationFlow.swift
     MoleGUI/ViewModels/AnalyzeModel.swift
     MoleGUI/ViewModels/CleanModel.swift
+    MoleGUI/ViewModels/AppsModel.swift
     MoleGUI/Views/RootView.swift
     MoleGUI/Views/SectionViews.swift
     MoleGUI/Views/SettingsView.swift
     MoleGUI/Views/StatusView.swift
     MoleGUI/Views/AnalyzeView.swift
     MoleGUI/Views/CleanView.swift
+    MoleGUI/Views/AppsView.swift
     MoleGUI/MenuBar/MenuBarView.swift
     MoleGUI/Components/OperationPanel.swift
 )
@@ -139,6 +141,31 @@ if [[ "${1:-}" == "--check" ]]; then
         "$build_dir/clean-check" MoleGUI/Resources ${check_extra[@]+"${check_extra[@]}"}
     else
         "$build_dir/clean-check" MoleGUI/Resources
+    fi
+
+    # The apps check drives the apps model and the removal workflow against
+    # stubbed CLI scripts and isolated fixture data: the catalog list (the
+    # fixture, unknown fields, a missing bundle id, broken JSON), the removal
+    # preview (the fixture with its `~` paths and ANSI, the Cask marker, a
+    # missing application), cancellation reaping the child, search and
+    # ordering, selection and the flat preview, the apply-time safety rules,
+    # the Cask and running gates, a real Trash move of the check's own temp
+    # fixtures only, the SQLite history with section apps and the
+    # localization tables. No real CLI unless --live is passed manually (the
+    # live check is a read-only `mo uninstall --list`).
+    xcrun swiftc -target "$swift_target" -sdk "$sdk" -parse-as-library \
+        -import-objc-header "$bindings/mole_coreFFI.h" \
+        -module-name AppsCheck \
+        tests/AppsCheck.swift MoleGUI/ViewModels/AppsModel.swift \
+        MoleGUI/ViewModels/CleanModel.swift \
+        MoleGUI/ViewModels/OperationFlow.swift MoleGUI/Services/HistoryModel.swift \
+        MoleGUI/Services/Localization.swift MoleGUI/Services/MoleCLI.swift \
+        "$bindings/mole_core.swift" "$library" \
+        -o "$build_dir/apps-check"
+    if [[ ${#check_extra[@]} -gt 0 ]]; then
+        "$build_dir/apps-check" MoleGUI/Resources ${check_extra[@]+"${check_extra[@]}"}
+    else
+        "$build_dir/apps-check" MoleGUI/Resources
     fi
 fi
 

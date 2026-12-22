@@ -189,6 +189,43 @@
 "clean.skip.changed" = "объект изменился с момента предпросмотра; обновите его";
 "clean.skip.whitelisted" = "покрыт шаблоном whitelist";
 
+/* Раздел Apps */
+"apps.heading" = "Приложения";
+"apps.idle" = "Обновите список, чтобы увидеть установленные приложения.";
+"apps.refresh" = "Обновить";
+"apps.scanning" = "Чтение списка приложений…";
+"apps.empty" = "Mole не нашёл установленных приложений.";
+"apps.search" = "Поиск";
+"apps.sort" = "Сортировка";
+"apps.sort.name" = "Имя";
+"apps.sort.size" = "Размер";
+"apps.source.homebrew" = "Brew";
+"apps.running" = "Запущено";
+"apps.system" = "Системное";
+"apps.detail.path" = "Путь";
+"apps.detail.bundleId" = "Bundle ID";
+"apps.detail.source" = "Источник";
+"apps.detail.size" = "Размер";
+"apps.previewOnly" = "Homebrew Cask: только предпросмотр. Mole GUI не переносит Cask — удаляйте его через Homebrew.";
+"apps.confirmNote" = "Подтверждённые объекты перемещаются в Корзину; место освободится после её очистки, а очистка Корзины необратима. Защищённые расположения и Корзина не применяются, запущенное приложение не переносится.";
+"apps.cliOutput" = "Вывод CLI";
+"apps.cancelled" = "Сканирование приложений отменено.";
+"apps.error.unavailable" = "Mole CLI не найден.";
+"apps.error.timedOut" = "Сканирование приложений превысило время ожидания.";
+"apps.error.failed" = "Mole не смог выполнить операцию над приложениями: %@";
+"apps.error.launch" = "Не удалось запустить Mole: %@";
+"apps.error.generic" = "Сканирование приложений не завершилось.";
+"apps.error.ambiguous" = "Mole сопоставил этому имени %d приложений. Уточните имя в каталоге, чтобы совпадало ровно одно приложение.";
+"apps.apply.failed" = "Не удалось переместить в Корзину: %@";
+"apps.skip.relativePath" = "путь не абсолютный или не стандартизуемый";
+"apps.skip.missing" = "объект исчез";
+"apps.skip.symlink" = "символические ссылки не переносятся в Корзину";
+"apps.skip.protected" = "защищённое системное расположение";
+"apps.skip.trash" = "внутри Корзины";
+"apps.skip.changed" = "объект изменился с момента предпросмотра; обновите его";
+"apps.skip.cask" = "Homebrew Cask — Mole GUI не переносит Cask";
+"apps.skip.running" = "приложение запущено; перед удалением выйдите из него";
+
 /* Раздел History */
 "history.local" = "Локальные отчёты";
 "history.refresh" = "Обновить";
@@ -198,6 +235,7 @@
 "history.record.size" = "Объём: %1$@";
 "history.details" = "Подробности";
 "history.section.clean" = "Очистка";
+"history.section.apps" = "Приложения";
 "history.status.preview" = "Предпросмотр";
 "history.status.applied" = "Применено";
 "history.status.cancelled" = "Отменено";
