@@ -1349,6 +1349,35 @@ relative/path/file  # 1KB
         assert_eq!(parsed.total_bytes, 4_000 + 1_000 + 2_000 + 0);
     }
 
+    /// Cyrillic paths with spaces and both Unicode forms of one name survive
+    /// the list parser unchanged. NFC «Ёлка» (U+0401) and NFD «Е» + combining
+    /// diaeresis + «лка» are different byte strings and the parser does not
+    /// normalize: both lines stay as separate items (a documented limitation —
+    /// the interface shows what the CLI listed), while an exact duplicate is
+    /// still dropped once.
+    #[test]
+    fn parses_cyrillic_spaces_and_nfc_nfd_forms() {
+        let spaced = "/Users/x/My Cache/Файл 1.txt";
+        let nfc = "/Users/x/Кэш Ёлка";
+        let nfd = "/Users/x/Кэш \u{0415}\u{0308}лка";
+        let text = format!(
+            "=== Пользователь ===\n{spaced}  # 4KB\n{nfc}  # 1KB\n{nfd}  # 2KB\n{nfc}  # 1KB\n"
+        );
+        let parsed = parse_clean_list(&text);
+        assert_eq!(parsed.categories.len(), 1, "the Cyrillic category name survives");
+        let items = &parsed.categories[0].items;
+        assert_eq!(items.len(), 3, "the exact NFC duplicate is dropped once");
+        assert_eq!(items[0].path, spaced);
+        assert_eq!(items[0].size_bytes, Some(4_000));
+        assert_eq!(items[1].path, nfc, "the Cyrillic path with spaces survives");
+        assert_eq!(items[1].size_bytes, Some(1_000));
+        assert_eq!(items[2].path, nfd,
+                   "NFD is not normalized to NFC: both forms are kept");
+        assert_eq!(items[2].size_bytes, Some(2_000));
+        assert_eq!(parsed.item_count, 3);
+        assert_eq!(parsed.total_bytes, 7_000);
+    }
+
     /// An item line without any separator keeps an empty label and no bytes;
     /// an empty size field behaves the same.
     #[test]
@@ -1744,6 +1773,23 @@ exec /bin/sleep 30"#,
             scanner.scan("/bin/mo".to_owned(), String::new()).await,
             Err(MoleError::InvalidPath { .. })
         ));
+    }
+
+    /// A missing absolute executable is a typed `NotFound` from the launch
+    /// site: the spawn fails before any argument matters, and the scan neither
+    /// panics nor hangs.
+    #[tokio::test]
+    async fn missing_executable_is_not_found() {
+        let dir = scratch("missing-exec");
+        let missing = dir.join("no-such-mo").to_string_lossy().into_owned();
+        match CleanScanner::new()
+            .scan(missing, dir.to_string_lossy().into_owned())
+            .await
+        {
+            Err(MoleError::NotFound) => {}
+            other => panic!("expected NotFound, got {other:?}"),
+        }
+        let _ = fs::remove_dir_all(&dir);
     }
 
     /// Whitelist read/add/remove preserve comments, blank lines and special

@@ -735,6 +735,24 @@ exit 2"#,
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    /// A missing absolute executable is a typed `NotFound` for both the
+    /// catalog list and the preview: the spawn fails before any argument
+    /// matters, and neither call panics nor hangs.
+    #[tokio::test]
+    async fn missing_executable_is_not_found() {
+        let dir = scratch("missing-exec");
+        let missing = dir.join("no-such-mo").to_string_lossy().into_owned();
+        match AppsScanner::new().list(missing.clone()).await {
+            Err(MoleError::NotFound) => {}
+            other => panic!("expected NotFound, got {other:?}"),
+        }
+        match AppsScanner::new().preview(missing, "Any App".to_owned()).await {
+            Err(MoleError::NotFound) => {}
+            other => panic!("expected NotFound, got {other:?}"),
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     /// Cancelling kills the child: the list returns `Cancelled` and the
     /// process Mole would have spawned is gone.
     #[tokio::test]

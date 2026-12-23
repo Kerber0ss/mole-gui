@@ -296,7 +296,7 @@ struct StatusCheck {
             "status.failed", "status.stopped", "status.waiting",
             "metric.cpu", "metric.cpu.load", "metric.memory", "metric.memory.used",
             "metric.swap", "metric.swap.used", "metric.swap.none",
-            "metric.disk.used", "metric.disk.external",
+            "metric.disk", "metric.disk.used", "metric.disk.external",
             "metric.network", "metric.network.subtitle",
             "metric.battery", "metric.battery.timeLeft",
             "battery.status.charging", "battery.status.discharging",
@@ -344,6 +344,7 @@ struct StatusCheck {
             print("live: Mole CLI not found, skipped")
             return
         }
+        print("live: streaming the real CLI status watch…")
         let model = StatusMonitorModel()
         model.begin(intervalSeconds: 2)
         defer { model.stop() }

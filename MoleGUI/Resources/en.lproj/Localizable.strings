@@ -64,6 +64,7 @@
 "metric.swap" = "Swap";
 "metric.swap.used" = "%@ of %@ used";
 "metric.swap.none" = "No swap in use.";
+"metric.disk" = "Disk";
 "metric.disk.used" = "%@ of %@ used";
 "metric.disk.external" = "external";
 "metric.network" = "Network";

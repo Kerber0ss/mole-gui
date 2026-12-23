@@ -78,6 +78,13 @@ if [[ "${1:-}" == "--check" ]]; then
     # Extra flags (for example --live) are forwarded to the live-capable checks.
     check_extra=("$@")
 
+    # The localization gate runs before the checks build their artifacts:
+    # every literal `l10n.string("…")` key must exist in both tables, every
+    # dynamic key prefix must have at least one entry per table, and no table
+    # key may be left over. Stdlib-only Python; see the script for the
+    # heuristics.
+    python3 scripts/check-l10n-keys.py
+
     # The checks exercise the real apply gate from both sides: rebuild the
     # core with the `destructive-clean` feature so CleanCheck can open the
     # gate with the MOLE_GUI_CLEAN_APPLY token and run its stub `mo`. The
@@ -103,7 +110,8 @@ if [[ "${1:-}" == "--check" ]]; then
 
     # The status check drives the monitor model with a fixture NDJSON stream
     # (null first frame, break, wake, stop) plus settings persistence and the
-    # localization tables. No real CLI unless --live is passed manually.
+    # localization tables. No real CLI unless --live is passed manually —
+    # `--live` reaches this check like every other live-capable one.
     xcrun swiftc -target "$swift_target" -sdk "$sdk" -parse-as-library \
         -import-objc-header "$bindings/mole_coreFFI.h" \
         -module-name StatusCheck \
@@ -112,7 +120,25 @@ if [[ "${1:-}" == "--check" ]]; then
         MoleGUI/Services/MoleCLI.swift \
         "$bindings/mole_core.swift" "$library" \
         -o "$build_dir/status-check"
-    "$build_dir/status-check" MoleGUI/Resources
+    if [[ ${#check_extra[@]} -gt 0 ]]; then
+        "$build_dir/status-check" MoleGUI/Resources ${check_extra[@]+"${check_extra[@]}"}
+    else
+        "$build_dir/status-check" MoleGUI/Resources
+    fi
+
+    # The quick scan check drives the menu-bar scan model against stubbed CLI
+    # scripts: the preview publication (with the argv marker), cancellation
+    # reaping the child, the verbatim garbage frame, the failing run's stderr
+    # detail and the launch outcomes. The menu-bar view is not compiled — the
+    # model only. No real CLI, live or otherwise.
+    xcrun swiftc -target "$swift_target" -sdk "$sdk" -parse-as-library \
+        -import-objc-header "$bindings/mole_coreFFI.h" \
+        -module-name QuickScanCheck \
+        tests/QuickScanCheck.swift MoleGUI/Services/QuickScan.swift \
+        MoleGUI/Services/MoleCLI.swift \
+        "$bindings/mole_core.swift" "$library" \
+        -o "$build_dir/quickscan-check"
+    "$build_dir/quickscan-check"
 
     # The analyze check covers the treemap layout geometry, the analyze model
     # against stubbed CLI scripts (success, error, cancellation, stale results,

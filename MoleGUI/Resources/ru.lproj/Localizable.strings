@@ -64,6 +64,7 @@
 "metric.swap" = "Swap";
 "metric.swap.used" = "Использовано %@ из %@";
 "metric.swap.none" = "Swap не используется.";
+"metric.disk" = "Диск";
 "metric.disk.used" = "Занято %@ из %@";
 "metric.disk.external" = "внешний";
 "metric.network" = "Сеть";

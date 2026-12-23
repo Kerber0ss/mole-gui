@@ -24,35 +24,47 @@ final class QuickScanModel: ObservableObject {
     @Published private(set) var result: QuickScanResult?
     @Published private(set) var failure: QuickScanFailure?
 
+    /// The runner of the scan in flight; `cancel()` kills its child.
+    private var runner: QuickScanRunner?
     private var task: Task<Void, Never>?
 
     /// Start a scan. Ignored while one is running. A previous preview is
     /// cleared up front: the menu must never show a stale result while a new
     /// run is in flight or if the new run fails.
-    func run() {
+    ///
+    /// `executableOverride` is a test seam; production leaves it `nil` and
+    /// the menu scans the detected executable.
+    func run(executableOverride: String? = nil) {
         guard !isRunning else { return }
-        guard let executable = MoleCLI.detectExecutable() else {
+        guard let executable = executableOverride ?? MoleCLI.detectExecutable() else {
             failure = .unavailable
             return
         }
         failure = nil
         result = nil
         isRunning = true
+        let runner = QuickScanRunner()
+        self.runner = runner
         task = Task { [weak self] in
             do {
-                let text = try await cleanPreview(executable: executable)
+                let text = try await runner.run(executable: executable)
                 guard !Task.isCancelled else { return }
                 self?.result = QuickScanResult(text: text, ranAt: Date())
             } catch {
                 guard !Task.isCancelled else { return }
                 self?.failure = Self.failure(for: error)
             }
+            self?.runner = nil
             self?.isRunning = false
         }
     }
 
-    /// Cancel a running scan. `cleanPreview` kills the child on cancellation.
+    /// Cancel a running scan: the runner kills the Mole child (`kill_on_drop`)
+    /// and the task discards the outcome — neither a result nor a failure is
+    /// published.
     func cancel() {
+        runner?.cancel()
+        runner = nil
         task?.cancel()
         task = nil
         isRunning = false

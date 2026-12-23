@@ -139,12 +139,60 @@ async fn read_version(executable: String) -> Result<String, MoleError> {
 /// that export as a side effect. The child runs with an argv array (no shell),
 /// a controlled PATH, `kill_on_drop`, and a timeout so a slow scan cannot hang
 /// the menu.
+///
+/// The free function has no cancellation handle; the menu uses
+/// [`QuickScanRunner`], which cancels the running child.
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn clean_preview(executable: String) -> Result<String, MoleError> {
     if !Path::new(&executable).is_absolute() {
         return Err(MoleError::RelativePath);
     }
+    run_clean_preview(&executable).await
+}
 
+/// The menu quick scan as a cancellable object: the same captured text as
+/// [`clean_preview`], with `cancel()` killing the child the moment the scan
+/// future is dropped (`kill_on_drop`). Each run gets its own runner, so
+/// cancelling one never poisons the next.
+#[derive(uniffi::Object)]
+pub struct QuickScanRunner {
+    cancelled: watch::Sender<bool>,
+}
+
+#[uniffi::export(async_runtime = "tokio")]
+impl QuickScanRunner {
+    #[uniffi::constructor]
+    pub fn new() -> Arc<Self> {
+        Arc::new(Self {
+            cancelled: watch::channel(false).0,
+        })
+    }
+
+    /// Cancel the running scan. The child is killed and `run` returns
+    /// [`MoleError::Cancelled`].
+    pub fn cancel(&self) {
+        self.cancelled.send_replace(true);
+    }
+
+    /// Run the captured `mo clean --dry-run` preview.
+    pub async fn run(&self, executable: String) -> Result<String, MoleError> {
+        if !Path::new(&executable).is_absolute() {
+            return Err(MoleError::RelativePath);
+        }
+
+        let mut cancelled = self.cancelled.subscribe();
+        tokio::select! {
+            biased;
+            _ = cancelled.wait_for(|cancelled| *cancelled) => Err(MoleError::Cancelled),
+            // Dropping the scan future on cancellation drops the child handle,
+            // and `kill_on_drop` kills the Mole process with it.
+            result = run_clean_preview(&executable) => result,
+        }
+    }
+}
+
+/// The child-process half of [`clean_preview`] and [`QuickScanRunner::run`].
+async fn run_clean_preview(executable: &str) -> Result<String, MoleError> {
     let mut command = Command::new(executable);
     command
         .args(["clean", "--dry-run"])

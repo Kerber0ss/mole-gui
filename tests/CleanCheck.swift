@@ -10,9 +10,11 @@ private struct CheckFailure: Error, CustomStringConvertible {
 /// lists, non-zero exit, cancellation reaping the child, preview tokens — a
 /// stale scan issues none), the clean model at full parity with `mo clean`
 /// (grouping, totals, the flat preview, protect/unprotect and the whitelist
-/// editor against a real whitelist file, the shared path rules, the apply
-/// gate, the stale-list and stale-preview refusals, the report mapping on
-/// `CleanApplyData` fixtures including the merged-stdout failure fallback,
+/// editor against a real whitelist file, a failed preview keeping the CLI's
+/// own «permission denied» text localized in both languages, Cyrillic paths
+/// and the documented NFC/NFD non-normalization, the shared path rules, the
+/// apply gate, the stale-list and stale-preview refusals, the report mapping
+/// on `CleanApplyData` fixtures including the merged-stdout failure fallback,
 /// end-to-end applies on stubs with the gate token — complete, cancelled,
 /// interrupted, failed — the scope-selection wiring, the termination record),
 /// the local SQLite history, Mole's own history parse, the overlapping-load
@@ -37,7 +39,8 @@ struct CleanCheck {
         try await runAllChecks(resourcePath: resourcePath, live: live)
         print("Clean check passed: scanner stubs (fresh, stale, missing, exit, cancel, "
             + "preview tokens), model grouping and flat preview, protect/unprotect, "
-            + "whitelist editor, overlapping loads, shared path rules, apply gate, "
+            + "whitelist editor, localized CLI failure text, unicode paths, "
+            + "overlapping loads, shared path rules, apply gate, "
             + "stale-list and stale-preview refusals, report mapping, stub applies "
             + "(complete, cancelled, interrupted, failed), scope selection, "
             + "termination record, history store, Mole history parse, format "
@@ -55,6 +58,12 @@ struct CleanCheck {
         try await labeled("scanner preview tokens") { try await checkScannerPreviewTokens() }
         try await labeled("model grouping and flat preview") {
             try await checkModelGrouping(resourcePath: resourcePath)
+        }
+        try await labeled("model permission denied") {
+            try await checkModelPermissionDenied(resourcePath: resourcePath)
+        }
+        try await labeled("model unicode paths") {
+            try await checkModelUnicodePaths(resourcePath: resourcePath)
         }
         try await labeled("model protect and unprotect") {
             try await checkModelWhitelist(resourcePath: resourcePath)
@@ -428,6 +437,123 @@ struct CleanCheck {
         let details = Set(record.details)
         try require(details == Set(["User essentials: 1 items", "App caches: 1 items"]),
                     "recorded details: \(record.details)")
+    }
+
+    /// A preview that fails with the CLI's own «permission denied» stderr
+    /// keeps the text end to end: the model failure carries the ANSI-free
+    /// detail, and the controller's failure window shows the localized
+    /// `clean.error.failed` message filled with the CLI text — in English
+    /// and in Russian.
+    @MainActor
+    private static func checkModelPermissionDenied(resourcePath: String) async throws {
+        let fixture = try Fixture(name: "model-denied")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let script = try fixture.script(named: "mo-denied", body: """
+            [ "$1" = "clean" ] && [ "$2" = "--dry-run" ] || exit 2
+            printf '\\033[31mpermission denied\\033[0m\\n' >&2
+            exit 1
+            """)
+        let history = HistoryModel(path: fixture.directory
+            .appendingPathComponent("history.sqlite3").path)
+        let model = CleanModel(history: history)
+        let englishTable = L10n.table(language: "en", resourcePath: resourcePath)
+        model.setLocalization(L10n(languageIdentifier: "en", table: englishTable))
+        await model.load(executableOverride: script, homeOverride: home.path)
+
+        try require(model.scanState == .failed, "scan state: \(model.scanState)")
+        guard case .failed(let detail)? = model.failure else {
+            throw CheckFailure(description: "Expected .failed, got \(String(describing: model.failure))")
+        }
+        try require(detail == "permission denied",
+                    "the ANSI-free CLI text is the detail: \(detail)")
+        guard case .failed(let message) = model.controller.phase else {
+            throw CheckFailure(description: "Expected a failed phase, got \(model.controller.phase)")
+        }
+        // The failure window shows the localized template filled with the
+        // CLI's own text — in both shipped languages.
+        let englishMessage = CleanModel.failureText(
+            .failed(detail: "permission denied"),
+            l10n: L10n(languageIdentifier: "en", table: englishTable))
+        try require(message == englishMessage,
+                    "the phase message is the localized failure: \(message)")
+        try require(message.contains("permission denied"),
+                    "the CLI text survives localization: \(message)")
+        let russianTable = L10n.table(language: "ru", resourcePath: resourcePath)
+        let russianMessage = CleanModel.failureText(
+            .failed(detail: "permission denied"),
+            l10n: L10n(languageIdentifier: "ru", table: russianTable))
+        try require(russianMessage.contains("permission denied"),
+                    "the CLI text survives the RU localization: \(russianMessage)")
+    }
+
+    /// Cyrillic paths and spaces travel through the stub list, the Rust
+    /// parser and the model unchanged. The two Unicode forms of one name
+    /// (NFC «Ёлка» and NFD «Е» + combining diaeresis + «лка») are kept as
+    /// separate items: nothing normalizes them — a documented limitation,
+    /// the interface shows what the CLI listed. Swift's String equality is
+    /// canonical equivalence (the two forms compare equal), so the check
+    /// identifies the items by their scalar sequences — what the parser
+    /// actually preserved.
+    @MainActor
+    private static func checkModelUnicodePaths(resourcePath: String) async throws {
+        let fixture = try Fixture(name: "model-unicode")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let caches = home.appendingPathComponent("Library/Caches/Папка А",
+                                                isDirectory: true)
+        try FileManager.default.createDirectory(at: caches,
+                                                withIntermediateDirectories: true)
+        let nfcPath = "/Users/example/Кэш Ёлка"                // Ё = U+0401 (NFC)
+        let nfdPath = "/Users/example/Кэш \u{0415}\u{0308}лка" // Е + U+0308 (NFD)
+        func scalars(_ text: String) -> [Unicode.Scalar] { Array(text.unicodeScalars) }
+        try require(scalars(nfcPath) != scalars(nfdPath),
+                    "the two fixture forms really differ")
+
+        let script = try fixture.script(named: "mo-unicode", body: """
+            [ "$1" = "clean" ] && [ "$2" = "--dry-run" ] || exit 2
+            mkdir -p "$HOME/.config/mole"
+            cat > "$HOME/.config/mole/clean-list.txt" <<'MOLE_LIST'
+            === Пользователь ===
+            \(caches.path)  # 4KB
+            \(nfcPath)  # 1KB
+            \(nfdPath)  # 2KB
+            \(nfcPath)  # 1KB
+            MOLE_LIST
+            printf 'Clean Your Mac\\n'
+            """)
+        let history = HistoryModel(path: fixture.directory
+            .appendingPathComponent("history.sqlite3").path)
+        let model = CleanModel(history: history)
+        let englishTable = L10n.table(language: "en", resourcePath: resourcePath)
+        model.setLocalization(L10n(languageIdentifier: "en", table: englishTable))
+        await model.load(executableOverride: script, homeOverride: home.path)
+
+        try require(model.scanState == .ready, "scan state: \(model.scanState)")
+        let preview = try require(model.preview, "the typed preview is published")
+        // The exact duplicate is dropped once; the two Unicode forms are not.
+        try require(preview.itemCount == 3, "three items: \(preview.itemCount)")
+        let category = try require(
+            preview.categories.first { $0.name == "Пользователь" },
+            "the Cyrillic category name survives")
+        let paths = category.items.map(\.path)
+        try require(scalars(paths[0]) == scalars(caches.path),
+                    "the Cyrillic path with a space: \(paths[0])")
+        try require(scalars(paths[1]) == scalars(nfcPath))
+        try require(scalars(paths[2]) == scalars(nfdPath),
+                    "NFD is not normalized to NFC: both forms stay: \(paths)")
+
+        guard case .previewReady(let flat) = model.controller.phase else {
+            throw CheckFailure(description: "Expected a ready preview, got \(model.controller.phase)")
+        }
+        let nfcItem = try require(flat.items.first { scalars($0.id) == scalars(nfcPath) },
+                                  "the NFC flat item")
+        try require(nfcItem.label == "Кэш Ёлка", "label: \(nfcItem.label)")
+        try require(scalars(nfcItem.detail ?? "") == scalars(nfcPath),
+                    "detail: \(nfcItem.detail ?? "nil")")
+        let nfdItem = try require(flat.items.first { scalars($0.id) == scalars(nfdPath) },
+                                  "the NFD flat item")
+        try require(nfdItem.label == "Кэш \u{0415}\u{0308}лка", "label: \(nfdItem.label)")
     }
 
     /// protect/unprotect manage the real whitelist file: comments and special

@@ -10,10 +10,11 @@ private struct CheckFailure: Error, CustomStringConvertible {
 /// the real Rust bridge, a non-zero apply exit whose report survives, a failed
 /// run with nothing to parse, empty output, a missing executable, cancellation
 /// reaping the child), the optimize model (preview publication, the flat
-/// preview, the apply report classification end to end, the cancellation that
-/// kills the CLI through the panel's cancel phase), the pure classification
-/// rules, the local SQLite history with section optimize and the localization
-/// tables.
+/// preview, a failed dry run keeping the CLI's own «permission denied» text
+/// localized in both languages, the apply report classification end to end,
+/// the cancellation that kills the CLI through the panel's cancel phase), the
+/// pure classification rules, the local SQLite history with section optimize
+/// and the localization tables.
 ///
 /// Nothing here touches a real optimize run: a real apply never runs in the
 /// checks; `--live` adds one read-only `mo optimize --dry-run`.
@@ -31,7 +32,8 @@ struct OptimizeCheck {
         try await runAllChecks(resourcePath: resourcePath, live: live)
         print("Optimize check passed: scanner stubs (fixture, exit-1 report kept, "
             + "nothing to parse, empty output, missing executable, cancel), "
-            + "model preview and flat preview, apply classification end to end, "
+            + "model preview and flat preview, localized CLI failure text, "
+            + "apply classification end to end, "
             + "apply notice, interrupted apply partial, duplicate task names, "
             + "cancellation kills the CLI, pure classification rules, "
             + "history section optimize, localization"
@@ -55,6 +57,9 @@ struct OptimizeCheck {
         try await labeled("scanner path validation") { try await checkScannerPaths() }
         try await labeled("model preview and history") {
             try await checkModelPreview(resourcePath: resourcePath)
+        }
+        try await labeled("model permission denied") {
+            try await checkModelPermissionDenied(resourcePath: resourcePath)
         }
         try await labeled("model apply classification") {
             try await checkModelApply(resourcePath: resourcePath)
@@ -353,6 +358,56 @@ struct OptimizeCheck {
         try require(details.contains("Alpha Task: QuickLook thumbnails refreshed")
                         && details.contains("Beta Task: Beta index rebuilt"),
                     "the task lines are recorded: \(record.details)")
+    }
+
+    // MARK: Model — a failed dry run keeps the CLI text
+
+    /// A dry run that fails with the CLI's own «permission denied» stderr
+    /// keeps the text: the model failure carries the ANSI-free detail, and
+    /// the controller's failure window shows the localized
+    /// `optimize.error.failed` message filled with the CLI text — in English
+    /// and in Russian.
+    @MainActor
+    private static func checkModelPermissionDenied(resourcePath: String) async throws {
+        let fixture = try Fixture(name: "optimize-denied")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let script = try fixture.script(named: "mo-denied", body: """
+            [ "$1" = "optimize" ] && [ "$2" = "--dry-run" ] || exit 2
+            printf '\\033[31mpermission denied\\033[0m\\n' >&2
+            exit 1
+            """)
+        let history = HistoryModel(path: fixture.directory
+            .appendingPathComponent("history.sqlite3").path)
+        let model = OptimizeModel(history: history)
+        let englishTable = L10n.table(language: "en", resourcePath: resourcePath)
+        model.setLocalization(L10n(languageIdentifier: "en", table: englishTable))
+        await model.load(executableOverride: script, homeOverride: home.path)
+
+        try require(model.scanState == .failed, "scan state: \(model.scanState)")
+        guard case .failed(let detail)? = model.failure else {
+            throw CheckFailure(description: "Expected .failed, got \(String(describing: model.failure))")
+        }
+        try require(detail == "permission denied",
+                    "the ANSI-free CLI text is the detail: \(detail)")
+        guard case .failed(let message) = model.controller.phase else {
+            throw CheckFailure(description: "Expected a failed phase, got \(model.controller.phase)")
+        }
+        // The failure window shows the localized template filled with the
+        // CLI's own text — in both shipped languages.
+        let englishMessage = OptimizeModel.failureText(
+            .failed(detail: "permission denied"),
+            l10n: L10n(languageIdentifier: "en", table: englishTable))
+        try require(message == englishMessage,
+                    "the phase message is the localized failure: \(message)")
+        try require(message.contains("permission denied"),
+                    "the CLI text survives localization: \(message)")
+        let russianTable = L10n.table(language: "ru", resourcePath: resourcePath)
+        let russianMessage = OptimizeModel.failureText(
+            .failed(detail: "permission denied"),
+            l10n: L10n(languageIdentifier: "ru", table: russianTable))
+        try require(russianMessage.contains("permission denied"),
+                    "the CLI text survives the RU localization: \(russianMessage)")
     }
 
     // MARK: Model — apply classification

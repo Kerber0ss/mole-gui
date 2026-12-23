@@ -10,12 +10,14 @@ private struct CheckFailure: Error, CustomStringConvertible {
 /// missing bundle id, broken JSON, the preview fixture with its `~` paths and
 /// ANSI, a missing application, cancellation reaping the child), the apps
 /// model (search, ordering, selection, the flat preview with the home
-/// expanded, the Cask controller without an apply handler), the apply-time
-/// safety rules, the Cask and running gates, ambiguous multi-app matches
-/// (the preview refused, the heading taken from the CLI's own name), the
-/// per-item running gate, a real Trash move of the check's own temp fixtures
-/// only, the local SQLite history with section apps and the localization
-/// tables.
+/// expanded, the Cask controller without an apply handler), the failed list
+/// and preview keeping the CLI's own «permission denied» text localized in
+/// both languages, the Cyrillic catalog path, search and flat preview, the
+/// apply-time safety rules, the Cask and running gates, ambiguous multi-app
+/// matches (the preview refused, the heading taken from the CLI's own name),
+/// the per-item running gate, a real Trash move of the check's own temp
+/// fixtures only, the local SQLite history with section apps and the
+/// localization tables.
 ///
 /// Nothing here touches a real application: the only Trash moves are the
 /// check's own uniquely named temp files, removed from the Trash afterwards
@@ -34,6 +36,7 @@ struct AppsCheck {
         try await runAllChecks(resourcePath: resourcePath, live: live)
         print("Apps check passed: scanner stubs (list fixture, broken JSON, preview fixture, "
             + "missing app, cancel), model search and ordering, selection and flat preview, "
+            + "localized CLI failure text, cyrillic catalog and search, "
             + "Cask and running gates, ambiguous match and CLI heading, per-item running gate, "
             + "safety rules, real Trash move, history section apps, localization"
             + "\(live ? ", live list" : "").")
@@ -53,6 +56,12 @@ struct AppsCheck {
         }
         try await labeled("model selection and flat preview") {
             try await checkModelPreview(resourcePath: resourcePath)
+        }
+        try await labeled("model permission denied") {
+            try await checkModelPermissionDenied(resourcePath: resourcePath)
+        }
+        try await labeled("model cyrillic catalog") {
+            try await checkModelCyrillicCatalog(resourcePath: resourcePath)
         }
         try await labeled("safety rules") { try checkSafetyRules(resourcePath: resourcePath) }
         try await labeled("cask and running gates") { try await checkGates(resourcePath: resourcePath) }
@@ -417,6 +426,151 @@ struct AppsCheck {
         let rebuilt = try require(model.controller, "the re-selection builds a controller")
         try require(rebuilt !== caskController, "the controller is rebuilt per selection")
         try require(rebuilt.canApply)
+    }
+
+    // MARK: Model — failures and Unicode
+
+    /// A catalog list that fails with the CLI's own «permission denied»
+    /// stderr keeps the text: the model failure carries the ANSI-free
+    /// detail, and the localized `apps.error.failed` message fills with it —
+    /// in English and in Russian. The preview of a selected app fails the
+    /// same way: the controller's failure window shows the localized message
+    /// with the CLI text.
+    @MainActor
+    private static func checkModelPermissionDenied(resourcePath: String) async throws {
+        let fixture = try Fixture(name: "apps-denied")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let englishTable = L10n.table(language: "en", resourcePath: resourcePath)
+        let russianTable = L10n.table(language: "ru", resourcePath: resourcePath)
+
+        // The list: exit 1 with the ANSI-painted «permission denied» stderr.
+        let listScript = try fixture.script(named: "mo-denied-list", body: """
+            [ "$1" = "uninstall" ] && [ "$2" = "--list" ] || exit 2
+            printf '\\033[31mpermission denied\\033[0m\\n' >&2
+            exit 1
+            """)
+        let history = HistoryModel(path: fixture.directory
+            .appendingPathComponent("history-list.sqlite3").path)
+        let model = AppsModel(history: history)
+        model.setLocalization(L10n(languageIdentifier: "en", table: englishTable))
+        await model.load(executableOverride: listScript, homeOverride: home.path)
+
+        try require(model.scanState == .failed, "scan state: \(model.scanState)")
+        guard case .failed(let detail)? = model.failure else {
+            throw CheckFailure(description: "Expected .failed, got \(String(describing: model.failure))")
+        }
+        try require(detail == "permission denied",
+                    "the ANSI-free CLI text is the detail: \(detail)")
+        for (language, table) in [("en", englishTable), ("ru", russianTable)] {
+            let message = AppsModel.failureText(.failed(detail: "permission denied"),
+                                                l10n: L10n(languageIdentifier: language,
+                                                           table: table))
+            try require(message.contains("permission denied"),
+                        "the CLI text survives the \(language) localization: \(message)")
+        }
+
+        // The preview: the catalog succeeds, the dry run of the selected app
+        // fails with the same CLI text; the selection's controller shows the
+        // localized failure.
+        let previewScript = try fixture.script(named: "mo-denied-preview", body: """
+            if [ "$1" = "uninstall" ] && [ "$2" = "--list" ]; then
+              printf '%s' '[{"name":"Mole GUI Check",
+               "bundle_id":"org.example.mole-gui-check","source":"App",
+               "uninstall_name":"Mole GUI Check",
+               "path":"/Applications/Mole GUI Check.app","size":"139KB"}]'
+              exit 0
+            fi
+            [ "$2" = "--dry-run" ] || exit 2
+            printf '\\033[31mpermission denied\\033[0m\\n' >&2
+            exit 1
+            """)
+        let previewHistory = HistoryModel(path: fixture.directory
+            .appendingPathComponent("history-preview.sqlite3").path)
+        let previewModel = AppsModel(history: previewHistory)
+        previewModel.setLocalization(L10n(languageIdentifier: "en", table: englishTable))
+        await previewModel.load(executableOverride: previewScript, homeOverride: home.path)
+        try require(previewModel.scanState == .ready,
+                    "the catalog still loads: \(previewModel.scanState)")
+        let entry = try require(previewModel.apps.first, "the catalog lists the app")
+        previewModel.select(entry)
+        let controller = try require(previewModel.controller,
+                                     "the selection builds a controller")
+        await controller.load()
+        guard case .failed(let message) = controller.phase else {
+            throw CheckFailure(description: "Expected a failed phase, got \(controller.phase)")
+        }
+        let expected = AppsModel.failureText(.failed(detail: "permission denied"),
+                                             l10n: L10n(languageIdentifier: "en",
+                                                        table: englishTable))
+        try require(message == expected,
+                    "the phase message is the localized failure: \(message)")
+        try require(message.contains("permission denied"),
+                    "the CLI text survives: \(message)")
+    }
+
+    /// A Cyrillic catalog path survives the JSON parse, the model and the
+    /// search, and the flat preview keeps the exact bundle path: names and
+    /// paths with spaces and Cyrillic arrive unchanged from the child.
+    @MainActor
+    private static func checkModelCyrillicCatalog(resourcePath: String) async throws {
+        let fixture = try Fixture(name: "apps-cyrillic")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let appPath = "/Applications/Приложение Ёлка.app"
+        let script = try fixture.script(named: "mo-cyrillic", body: """
+            if [ "$1" = "uninstall" ] && [ "$2" = "--list" ]; then
+              printf '%s' '[{"name":"Приложение Ёлка",
+               "bundle_id":"org.example.prilozhenie","source":"App",
+               "uninstall_name":"Приложение Ёлка",
+               "path":"\(appPath)","size":"5MB"}]'
+              exit 0
+            fi
+            [ "$2" = "--dry-run" ] || exit 2
+            printf '◎ Приложение Ёлка · 9MB\\n'
+            printf '  ✓ %s · 5MB\\n' "\(appPath)"
+            printf '  ✓ ~/Library/Caches/org.example.prilozhenie · 4MB\\n'
+            printf 'Dry run complete\\n'
+            """)
+        let history = HistoryModel(path: fixture.directory
+            .appendingPathComponent("history-cyrillic.sqlite3").path)
+        let model = AppsModel(history: history)
+        let englishTable = L10n.table(language: "en", resourcePath: resourcePath)
+        model.setLocalization(L10n(languageIdentifier: "en", table: englishTable))
+        await model.load(executableOverride: script, homeOverride: home.path)
+
+        try require(model.scanState == .ready, "scan state: \(model.scanState)")
+        let entry = try require(model.apps.first { $0.name == "Приложение Ёлка" },
+                                "the Cyrillic name survives the JSON parse")
+        try require(entry.path == appPath,
+                    "the Cyrillic path with a space survives: \(entry.path)")
+
+        // The search matches the Cyrillic name case-insensitively and the
+        // bundle identifier.
+        model.searchText = "ёлка"
+        try require(model.visibleApps.map(\.name) == ["Приложение Ёлка"],
+                    "the search finds the app: \(model.visibleApps.map(\.name))")
+        model.searchText = "prilozhenie"
+        try require(model.visibleApps.map(\.name) == ["Приложение Ёлка"],
+                    "the bundle-id search finds the app")
+        model.searchText = ""
+
+        model.select(entry)
+        let controller = try require(model.controller,
+                                     "the selection builds a controller")
+        await controller.load()
+        guard case .previewReady(let flat) = controller.phase else {
+            throw CheckFailure(description: "Expected a ready preview, got \(controller.phase)")
+        }
+        let bundle = try require(flat.items.first { $0.id == appPath },
+                                 "the bundle item keeps the exact path")
+        try require(bundle.label == "Приложение Ёлка.app", "label: \(bundle.label)")
+        try require(bundle.detail == appPath)
+        let cache = try require(
+            flat.items.first { $0.id == home.appendingPathComponent(
+                "Library/Caches/org.example.prilozhenie").path },
+            "the home-expanded cache item")
+        try require(cache.size == "4MB")
     }
 
     // MARK: Safety rules (no Trash moves)

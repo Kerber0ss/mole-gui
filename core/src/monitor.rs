@@ -208,11 +208,14 @@ impl StatusMonitor {
     /// after the Mac wakes from sleep.
     pub fn start(&self, executable: String, interval_seconds: u64) {
         let interval_seconds = interval_seconds.clamp(1, 3600);
+        // The state goes to `Connecting` before the command is sent: a stream
+        // that fails to launch must never have its `Failed` state overwritten
+        // by a later `Connecting` write from this call.
+        set_connection(&self.inner.state, MonitorConnection::Connecting);
         let _ = self.inner.control_tx.send(Control::Restart {
             executable,
             interval_seconds,
         });
-        set_connection(&self.inner.state, MonitorConnection::Connecting);
     }
 
     /// Stop the stream and kill the Mole child process.
@@ -883,5 +886,39 @@ mod tests {
         assert!(parse_status_line("   ").is_err());
         assert!(parse_status_line("not json").is_err());
         assert!(parse_status_line("[1,2,3]").is_err());
+    }
+
+    /// A missing absolute executable fails the monitor into the typed
+    /// `Failed` connection state carrying the explanatory detail: `poll`
+    /// reports it, the snapshot stays empty and a waiting consumer sees the
+    /// failure instead of a hang.
+    #[test]
+    fn missing_executable_reports_failed() {
+        let monitor = StatusMonitor::new();
+        monitor.start("/nonexistent/mole-status-mo".to_owned(), 2);
+
+        // The stream task runs on the monitor's own runtime; wait for the
+        // failure with a deadline so a regression surfaces as a timeout
+        // rather than a hang.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let update = loop {
+            let update = monitor.poll();
+            if matches!(update.connection, MonitorConnection::Failed { .. }) {
+                break update;
+            }
+            assert!(Instant::now() < deadline,
+                    "the monitor never reported the missing executable");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        match &update.connection {
+            MonitorConnection::Failed { detail } => {
+                assert_eq!(detail, "The Mole executable was not found");
+            }
+            other => panic!("expected Failed, got {other:?}"),
+        }
+        assert_eq!(update.last_error.as_deref(),
+                   Some("The Mole executable was not found"));
+        assert!(update.snapshot.is_none());
+        assert_eq!(update.sequence, 0);
     }
 }

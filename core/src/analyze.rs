@@ -565,4 +565,18 @@ exec /bin/sleep 30"#,
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "the child must be dead");
         let _ = fs::remove_dir_all(&dir);
     }
+
+    /// A missing absolute executable is a typed `NotFound` from the launch
+    /// site: the spawn fails before the scan path matters, and the scan
+    /// neither panics nor hangs.
+    #[tokio::test]
+    async fn missing_executable_is_not_found() {
+        let dir = scratch("missing-exec");
+        let missing = dir.join("no-such-mo").to_string_lossy().into_owned();
+        match AnalyzeScanner::new().scan(missing, "/somewhere".to_owned()).await {
+            Err(MoleError::NotFound) => {}
+            other => panic!("expected NotFound, got {other:?}"),
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

@@ -57,9 +57,11 @@ final class MoleProbeModel: ObservableObject {
         checkCount += 1
     }
 
-    func refresh() async {
+    /// Run the probe. `executableOverride` is a test seam; production leaves
+    /// it `nil` and the interface probes the detected executable.
+    func refresh(executableOverride: String? = nil) async {
         state = .checking
-        guard let executable = MoleCLI.detectExecutable() else {
+        guard let executable = executableOverride ?? MoleCLI.detectExecutable() else {
             state = .unavailable
             return
         }
