@@ -9,6 +9,11 @@ crate-type = ["lib", "staticlib", "cdylib"]
 
 [features]
 bindgen = ["uniffi/cli"]
+# The real `mo clean` apply blocker (PLAN.md 06.1): off by default, so a
+# dev/CI build never deletes anything. With the feature on, `run_apply`
+# additionally requires the MOLE_GUI_CLEAN_APPLY env token, and for the
+# standard Homebrew Mole paths also MOLE_GUI_ALLOW_REAL_MOLE.
+destructive-clean = []
 
 [[bin]]
 name = "uniffi-bindgen"

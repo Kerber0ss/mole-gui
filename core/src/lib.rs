@@ -10,6 +10,7 @@ pub mod clean;
 pub mod history;
 pub mod monitor;
 pub mod optimize;
+pub mod sudo;
 
 /// Homebrew and the system paths the Mole children receive. Shared by the
 /// clean scan, the apps invocations and the history export; the analyze
@@ -51,6 +52,16 @@ pub enum MoleError {
     Parse { detail: String },
     #[error("Local storage failed: {detail}")]
     Storage { detail: String },
+    /// The real `mo clean` apply is blocked by the dev gate (PLAN.md 06.1):
+    /// the `destructive-clean` feature is off, or the `MOLE_GUI_CLEAN_APPLY`
+    /// env token (and for the Homebrew Mole paths `MOLE_GUI_ALLOW_REAL_MOLE`)
+    /// is missing. Nothing is spawned and no sudo dialog is shown.
+    #[error("Real Mole apply is disabled: build with the destructive-clean feature and set MOLE_GUI_CLEAN_APPLY (plus MOLE_GUI_ALLOW_REAL_MOLE for /opt/homebrew/bin/mo and /usr/local/bin/mo)")]
+    ApplyDisabled,
+    /// The apply arrived with a preview token this scanner did not issue (or
+    /// already spent): a fresh `mo clean --dry-run` preview is required first.
+    #[error("The clean preview is stale; run a fresh preview before applying")]
+    StalePreview,
 }
 
 #[derive(uniffi::Object)]
