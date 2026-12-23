@@ -255,10 +255,12 @@ guard устаревших результатов, drill-down/go up, катал�
 CLI по объёму. Следствие: Clean безвозвратен, гарантия восстановления из Корзины для Clean
 снимается (для Apps и Analyze Корзина остаётся).
 
-- [ ] Спайк: из GUI-приложения без терминала `sudo -v` на собственном pty поднимает системный
-  диалог (Touch ID или пароль), а ticket действует для дочернего `mo clean` на том же pty.
-- [ ] Sudo-сессия в Rust: probe `sudo -n -v`, запрос `sudo -v`, pty как контролирующий терминал;
-  пароль не проходит через код приложения (не argv, не env, не stdin, не логи), Keychain не нужен.
+- [x] Спайк (2026-12-23): `sudo -v` на pty поднимает системный диалог и сессию, но ticket
+  действует только внутри этой сессии; apply идёт одним `sh -c 'sudo -v && exec mo clean'` на pty.
+  Подробности и замеры — в 06.1.
+- [x] Sudo-сессия в Rust: pty через `forkpty`, дочерний `/bin/sh` с `sudo -v` и `exec mo clean`,
+  master дренируется; пароль не проходит через код приложения (не argv, не env, не stdin, не
+  логи), Keychain не нужен. Probe `sudo -n -v` из приложения невозможен (чужая сессия) — не делаем.
 - [ ] Preview: `mo clean --dry-run` без авторизации плюс отдельное действие «системные кэши» с
   авторизацией и повторным preview; в интерфейсе явно видно, входит ли системная секция. Dry-run
   обязателен: apply заблокирован, пока в текущей сессии нет свежего preview.
@@ -397,27 +399,40 @@ TOCTOU-окно в несколько микросекунд между пере
 **Sudo без своего пароля.** `mo clean` в не-TTY режиме только принимает уже активную
 sudo-сессию (`adopt_sudo_session`: `sudo -n -v`), иначе молча печатает «System-level cleanup
 skipped, requires sudo». Пароль в диалоге `osascript` (как в TTY-режиме Mole для GUI) означал бы,
-что секрет проходит через наш код. Вместо этого GUI открывает pty, запускает на нём
-`/usr/bin/sudo -v` с pty как stdin/stdout/stderr и контролирующим терминалом: macOS PAM
-показывает штатный диалог аутентификации, где на этой машине уже включён Touch ID
-(`/etc/pam.d/sudo_local`, `pam_tid.so`) и доступен пароль. GUI ничего не пишет в pty, только
-дренирует master и ждёт exit. `pam_tid` не трогаем; если Touch ID выключен, остаётся пароль в
-системном диалоге (при необходимости — подсказка про `mo touchid`, без автонастройки PAM).
+что секрет проходит через наш код. Вместо этого GUI открывает pty и запускает на нём
+`/usr/bin/sudo -v`: macOS PAM показывает штатный диалог аутентификации, где на этой машине уже
+включён Touch ID (`/etc/pam.d/sudo_local`, `pam_tid.so`) и доступен пароль. GUI ничего не пишет
+в pty, только дренирует master и ждёт exit. `pam_tid` не трогаем.
 
-**Тот же tty для apply.** macOS привязывает sudo-ticket к терминалу, поэтому `mo clean` получает
-pty-slave как контролирующий терминал (`setsid()` + `TIOCSCTTY` в `pre_exec`), а stdin остаётся
-null: CLI идёт по неинтерактивной ветке («System-level cleanup enabled, sudo session active»),
-но внутренние `sudo -n` находят ticket. `libc` уже в зависимостях, новых крейтов не нужно.
-Перед apply — probe `sudo -n -v`; если ticket истёк, показываем системный диалог заново.
+**Ticket привязан к сессии pty, а не к имени tty.** Спайк 2026-12-23 (`build/sudo-spike.c`,
+`build/sudo-spike3.c`, gitignored):
+`sudo -v` на pty поднимает сессию (exit 0, `/dev/ttys006`), но `sudo -n -v` из **другой**
+сессии на том же tty (собственный `setsid` + `TIOCSCTTY`, любая раскладка stdio — все три на
+pty, только stdin, только stdout, pipes) возвращает 1 во всех вариантах. В одной сессии
+(`script`) `sudo -v` → `sudo -n -v` = 0 → 0, в форме apply (`stdin=/dev/null`, stdout/stderr в
+файлы) = 0, `sh -c 'sudo -n true'` = 0. Без tty `sudo -v` тоже проходит (диалог через authd),
+но ticket виден только внутри того же дерева процессов, из соседнего — 1. Живая проверка:
+`script -q log /bin/sh -c 'sudo -v; exec mo clean --dry-run </dev/null'` печатает
+«✓ Admin access available, system preview included» и полный dry-run без изменений.
 
-**Scope честно.** Системная секция preview видна только при активном ticket, поэтому обычный
-preview помечается «system caches not previewed» и рядом кнопка «Include system caches…»,
-которая авторизует и повторяет dry-run. Apply всегда идёт через `mo clean`: если ticket активен —
-с системной очисткой, если нет — CLI сам сообщает, что системная секция пропущена. Принудительно
-«только user-level» GUI не умеет (у CLI нет такого флага), и это прямо написано в подтверждении.
+Следствие: **авторизация и `mo clean` идут в одном pty-сеансе одним процессом.** Ребёнок после
+`forkpty` — не отдельный `sudo`, а `/bin/sh -c 'sudo -v && exec mo clean [--dry-run] </dev/null'`;
+`exec` сохраняет сессию, pid и ppid. `setsid`/`TIOCSCTTY` в GUI не нужны: `forkpty` уже даёт
+новую сессию с pty как контролирующим терминалом и отдельную группу процессов (поэтому отмена —
+`kill(-pid)`). Проверить ticket из процесса приложения (probe `sudo -n -v`) невозможно — он
+принадлежит чужой сессии, поэтому `sudo.rs` не «пробует», а сразу запускает сеанс.
+
+**Цена и scope честно.** Привилегированный preview и apply — разные сеансы, поэтому системный
+диалог появляется один раз на каждый: максимум два (кнопка «Включить системные кэши…» и затем
+apply). Обычный preview и apply без системных кэшей — не-pty запуск без диалога; CLI сам
+сообщает, что системная секция пропущена. Scope не угадывается, а берётся из вывода CLI:
+«Admin access available, system preview included» / «System caches need sudo» в preview и
+«System-level cleanup enabled, sudo session active» / «skipped, requires sudo» в apply.
+Принудительно «только user-level» GUI не умеет (у CLI нет флага) — это написано в подтверждении.
 
 **Отмена и отчёт.** `mo clean` ловит ESC/SIGINT и печатает `Cleanup cancelled`; GUI шлёт
-`SIGTERM` группе процессов (`setsid` уже даёт отдельную группу) и через паузу `SIGKILL`.
+`SIGTERM` группе процессов (дочерний `forkpty` — лидер собственной сессии, поэтому `kill(-pid)`)
+и через паузу `SIGKILL`.
 После отмены или таймаута точный состав удалённого неизвестен: статус `partial`, в истории —
 scope, распарсенная сводка (если успела напечататься), exit code, stderr, raw output в
 diagnostics disclosure. Ошибка `refuse_cleanup_without_write_access` (exit 1) показывается
@@ -433,11 +448,14 @@ diagnostics disclosure. Ошибка `refuse_cleanup_without_write_access` (exit
 только на этапе релиза, вручную, с пользователем. Правило для всех сессий: `mo clean` — только с
 `--dry-run`, фичу не включать.
 
-**Файлы.** Новый `core/src/sudo.rs` (pty, probe/request, keep pty для apply); `core/src/clean.rs`
-— `run_apply`, парсер сводки, pty-привязка, групповая отмена, без изменений в парсере preview;
-FFI — proc-macro `#[uniffi::export]`, как в остальных модулях; `CleanModel` — состояние авторизации,
-apply через CLI, история, удаление собственного удаления; `CleanView` — предупреждения, scope,
-диалог подтверждения, прогресс; `tests/CleanCheck.swift`; обе `Localizable.strings`.
+**Файлы.** Новый `core/src/sudo.rs` (pty-сеанс: `forkpty`, обёртка `sudo -v && exec mo`, дренаж
+master с ANSI-очисткой, отмена по группе процессов); `core/src/clean.rs` — `run_apply` и
+привилегированный preview через эту обёртку, парсер сводки, без изменений в парсере
+непривилегированного preview; FFI — proc-macro `#[uniffi::export]`, как в остальных модулях;
+`CleanModel` — apply через CLI, история, удаление собственного удаления; `CleanView` —
+предупреждения, scope, диалог подтверждения, прогресс; `tests/CleanCheck.swift`; обе
+`Localizable.strings`.
+
 
 **Оценка.** Спайк pty/диалога — 1–2 ч; Rust sudo+apply+парсер — 4–6 ч; Swift-модель/вью и
 локализации — 3–4 ч; тесты и проверки — 2–3 ч. Итого около одного рабочего дня.
@@ -447,16 +465,18 @@ apply через CLI, история, удаление собственного 
 вручную, один раз, с заранее выбранным безопасным состоянием машины. Автотесты реальный
 `mo clean` не запускают.
 
-**Риски.** Диалог может не появиться из фона/без foreground-сессии — тогда fallback:
-`osascript display dialog … hidden answer` + `sudo -S` (как у Mole в GUI-режиме) с явной
-пометкой, что пароль обрабатывает приложение; решается по результату спайка. Ticket может
-истечь между подтверждением и запуском — повторный probe и запрос. Долгий apply может
+**Риски.** Диалог Touch ID на pty проверен на этой машине; без `pam_tid` пароль в pty напечатать
+некому (GUI в pty не пишет) — тогда fallback `osascript display dialog … hidden answer` + `sudo -S`
+с явной пометкой, что пароль обрабатывает приложение; решается на этапе 10. Привилегированный
+preview и apply — два сеанса, значит до двух диалогов подряд. На pty stdout является терминалом,
+поэтому CLI печатает спиннеры и ANSI — нужна очистка (существующий `strip_ansi` плюс отбрасывание
+строк спиннера); сводка и `=====`-маркеры остаются разбором как есть. Долгий apply может
 потерять подробный вывод при отмене. `clean --external` остаётся отдельным непокрытым
 сценарием (см. `docs/parity.md`).
 
 #### 06.2 Точка старта новой сессии
 
-Начало работы: `main` @ `f2d5995`, рабочее дерево чистое, этапы 01–08 закоммичены. Ветку не
+Начало работы: `main` @ `7a640a6`, рабочее дерево чистое, этапы 01–08 закоммичены. Ветку не
 переключать; этап 09 не начинать до явного указания. Читать по порядку: этот раздел, `06.1`,
 `docs/parity.md` (разделы 1.3, 1.4, 3.1, 3.4), `core/src/clean.rs`, `MoleGUI/ViewModels/CleanModel.swift`,
 `MoleGUI/Views/CleanView.swift`, `tests/CleanCheck.swift`, `scripts/build.sh` (цель `clean-check`).
@@ -466,15 +486,13 @@ apply через CLI, история, удаление собственного 
 включать его может только пользователь и только на этапе 10. Любая команда `mo clean` в терминале —
 только с `--dry-run`.
 
-Первый шаг — спайк (1–2 ч), без правок продукта: маленький временный исполняемый файл в `build/`
-(gitignored) открывает pty, запускает на нём `/usr/bin/sudo -v` с `setsid` + `TIOCSCTTY`, ждёт
-exit и печатает результат. Проверить: (а) появляется системный диалог Touch ID/пароль; (б) после
-успеха `sudo -n -v` на том же tty возвращает 0; (в) дочерний процесс с pty как контролирующим
-терминалом и stdin null видит активную сессию (`/bin/sh -c 'sudo -n true'`). Если диалог не
-появляется — зафиксировать в `06.1` fallback (`osascript` + `sudo -S`) и согласовать с
-пользователем до реализации.
+Спайк выполнен 2026-12-23 (результаты — в 06.1): одноразовые `build/sudo-spike.c`,
+`build/sudo-spike3.c` и прогоны через `script` подтвердили, что ticket живёт в сессии pty, а не на
+tty, и что один `sh -c 'sudo -v && exec mo clean --dry-run </dev/null'` на pty даёт
+«Admin access available, system preview included». Живой `mo clean --dry-run` на рабочей машине
+выполнялся только в этом спайке (read-only), apply не запускался ни разу.
 
-Порядок после спайка: `core/src/sudo.rs` → `core/src/clean.rs` (`run_apply`, парсер сводки,
+Порядок реализации: `core/src/sudo.rs` → `core/src/clean.rs` (`run_apply`, парсер сводки,
 групповая отмена) → FFI → `CleanModel` (снять своё удаление, добавить авторизацию и токен
 preview) → `CleanView` (предупреждения, scope, прогресс) → `tests/CleanCheck.swift` и
 `Localizable.strings` → проверки. Реализацию отдавать Mac Coder, независимую проверку — Mac
