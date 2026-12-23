@@ -14,9 +14,14 @@ struct OperationPanel: View {
     /// interface will not apply). The heading, summary, confirmation,
     /// progress and report stay.
     var showsPreviewItems: Bool = true
-    /// An extra warning shown inside the confirmation card (Clean: the Trash
-    /// semantics). `nil` keeps the generic confirmation text alone.
+    /// An extra warning shown inside the confirmation card (Clean: the
+    /// irreversibility and scope; Optimize: the whole-task-set semantics).
+    /// `nil` keeps the generic confirmation text alone.
     var confirmNote: String? = nil
+    /// When non-nil the Apply button is unavailable and the panel shows this
+    /// explanation instead (Clean: the release gate or a stale preview).
+    /// `nil` keeps the ordinary enabled Apply button.
+    var applyGate: String? = nil
     @Environment(\.l10n) private var l10n
 
     var body: some View {
@@ -126,8 +131,21 @@ struct OperationPanel: View {
                 Task { await controller.load() }
             }
             if showApply {
-                Button(l10n.string("operation.apply")) {
-                    controller.requestConfirmation()
+                if let applyGate {
+                    // The gate (a closed release gate, a stale preview) keeps
+                    // the button unavailable and explains why.
+                    Button(l10n.string("operation.apply")) {
+                        controller.requestConfirmation()
+                    }
+                    .disabled(true)
+                    .help(applyGate)
+                    Text(applyGate)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Button(l10n.string("operation.apply")) {
+                        controller.requestConfirmation()
+                    }
                 }
             }
         }

@@ -18,8 +18,9 @@
 //! it nothing is spawned and no sudo dialog appears. The privileged preview
 //! and the admin apply run through [`crate::sudo`]: one pty session carries
 //! `sudo -v` and `mo clean`, so the system dialog and the ticket share the
-//! session the command is visible in. Every successful preview issues a
-//! token; the apply accepts only the fresh one and spends it.
+//! session the command is visible in. Every successful preview whose target
+//! list is fresh issues a token; a stale list issues none and clears the
+//! previous one — the apply accepts only the fresh token and spends it.
 
 use std::{
     collections::HashSet,
@@ -92,9 +93,10 @@ pub struct CleanPreviewData {
     pub stdout_text: String,
     /// Active (non-comment) whitelist patterns; an absent file is empty.
     pub whitelist: Vec<String>,
-    /// The preview token this scan issued. [`CleanScanner::apply`] accepts
-    /// only this exact string from this scanner, so a stale preview — or
-    /// another scanner's — is rejected before anything spawns.
+    /// The preview token this scan issued, empty when the target list was
+    /// stale: [`CleanScanner::apply`] accepts only the fresh token this
+    /// scanner issued for a list this very run produced, so a stale preview
+    /// — or another scanner's — is rejected before anything spawns.
     pub preview_token: String,
     /// True when the CLI reported the system section in this preview
     /// («Admin access available, system preview included»); false when it
@@ -158,14 +160,17 @@ pub struct CleanApplyData {
 /// Each scan gets its own scanner object, so cancelling one never poisons the
 /// next: `cancel()` latches the watch channel and the running child is killed
 /// when the scan future is dropped (`kill_on_drop`). The scanner also owns
-/// the preview token of its last successful scan: `apply` accepts only that
-/// token and spends it, so an apply always runs against a preview this very
-/// scanner produced (PLAN.md 06.1: a fresh preview gates the apply).
+/// the preview token of its last successful scan with a fresh target list:
+/// `apply` accepts only that token and spends it, so an apply always runs
+/// against a preview this very scanner produced from a list this run
+/// generated (PLAN.md 06.1: a fresh preview gates the apply). A stale scan
+/// issues no token and clears the previous one.
 #[derive(uniffi::Object)]
 pub struct CleanScanner {
     cancelled: watch::Sender<bool>,
-    /// The token the last successful scan issued; `None` before the first
-    /// one and after a successful apply spent it.
+    /// The token the last successful scan with a fresh list issued; `None`
+    /// before the first one, after a successful apply spent it, and after a
+    /// stale scan cleared it.
     token: Mutex<Option<String>>,
     /// A monotonic counter mixed into every token, so two scans never share
     /// one even within the same clock tick.
@@ -227,7 +232,8 @@ impl CleanScanner {
     /// The list parsing, the freshness rule and the whitelist report are
     /// exactly the plain preview's; `system_preview_included` records what
     /// the CLI said about the system section. Like `scan`, a successful run
-    /// issues a fresh token and replaces the previous one.
+    /// issues a fresh token for a list this run produced and replaces the
+    /// previous one; a stale list issues none.
     pub async fn scan_with_system(&self, executable: String, home: String) -> Result<CleanPreviewData, MoleError> {
         if !Path::new(&executable).is_absolute() {
             return Err(MoleError::RelativePath);
@@ -252,9 +258,9 @@ impl CleanScanner {
     /// CLI adopts no sudo session from this process and skips the system
     /// section itself; true runs the pty sudo session (the system dialog,
     /// then `mo clean` inside the same session). `preview_token` must be the
-    /// one a successful `scan`/`scan_with_system` of this scanner issued and
-    /// not yet spent; a stale or empty token is [`MoleError::StalePreview`]
-    /// and nothing spawns.
+    /// one a successful `scan`/`scan_with_system` of this scanner issued for
+    /// a fresh target list and not yet spent; a stale, spent or empty token
+    /// is [`MoleError::StalePreview`] and nothing spawns.
     ///
     /// The dev gate is checked at the single spawn point
     /// ([`run_apply`]): without the `destructive-clean` feature, the
@@ -300,18 +306,26 @@ impl CleanScanner {
         Ok(data)
     }
 
-    /// Issue a fresh preview token, store it as this scanner's current one
-    /// and attach it to the preview data.
+    /// Issue a fresh preview token for a list this run produced, store it as
+    /// this scanner's current one and attach it to the preview data. A stale
+    /// list confirms nothing the apply would run (the apply rescans from
+    /// scratch), so it issues no token and clears the previous one: the
+    /// apply stays closed ([`MoleError::StalePreview`]) until a fresh
+    /// preview.
     fn adopt_preview_token(&self, mut data: CleanPreviewData) -> CleanPreviewData {
-        let counter = self.tokens_issued.fetch_add(1, Ordering::SeqCst);
-        let nanos = SystemTime::now()
-            .duration_since(SystemTime::UNIX_EPOCH)
-            .map(|since| since.as_nanos())
-            .unwrap_or(0);
-        let token = format!("{nanos}-{counter}");
-        data.preview_token = token.clone();
+        let issued: Option<String> = if data.list_fresh {
+            let counter = self.tokens_issued.fetch_add(1, Ordering::SeqCst);
+            let nanos = SystemTime::now()
+                .duration_since(SystemTime::UNIX_EPOCH)
+                .map(|since| since.as_nanos())
+                .unwrap_or(0);
+            Some(format!("{nanos}-{counter}"))
+        } else {
+            None
+        };
+        data.preview_token = issued.clone().unwrap_or_default();
         if let Ok(mut slot) = self.token.lock() {
-            *slot = Some(token);
+            *slot = issued;
         }
         data
     }
@@ -1476,6 +1490,73 @@ printf 'Clean Your Mac\nPotential space: 127KB\n'
         assert_eq!(result.item_count, 0);
         assert_eq!(result.total_bytes, 0);
         assert_eq!(result.stdout_text, "Dry run complete\n");
+        assert!(result.preview_token.is_empty(),
+                "a stale scan issues no token: the apply stays closed");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A stale scan issues no token and clears the previous one, so the apply
+    /// stays closed even with the token of an earlier fresh scan: the list
+    /// the user would confirm is not the list the apply would run (the apply
+    /// rescans from scratch).
+    #[tokio::test]
+    async fn stale_scan_issues_no_token_and_closes_the_apply() {
+        let dir = scratch("stale-scan-token");
+        let home = dir.join("home");
+        fs::create_dir_all(&home).expect("home dir");
+        let marker = dir.join("marker");
+        // The dry run writes the list on its first call only: the first scan
+        // is fresh, the second finds the list untouched (stale).
+        let script = write_script(
+            &dir,
+            "once-mo",
+            &format!(
+                r#"if [ "$1" = "clean" ] && [ "$2" = "--dry-run" ]; then
+    if [ ! -f "$HOME/.listed" ]; then
+        touch "$HOME/.listed"
+        mkdir -p "$HOME/.config/mole"
+        printf '=== Caches ===\n%s/Library/Caches/example  # 4KB\n' "$HOME" > "$HOME/.config/mole/clean-list.txt"
+    fi
+    printf 'ok\n'
+else
+    printf invoked > "{marker}"
+    printf '=====\nCleanup complete\n=====\n'
+fi"#,
+                marker = marker.to_string_lossy(),
+            ),
+        );
+        let home_str = home.to_string_lossy().into_owned();
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        unsafe { std::env::remove_var("MOLE_GUI_CLEAN_APPLY") };
+
+        let scanner = CleanScanner::new();
+        let fresh = scanner
+            .scan(script.clone(), home_str.clone())
+            .await
+            .expect("the first scan produces the list");
+        assert!(fresh.list_fresh);
+        assert!(!fresh.preview_token.is_empty(), "the fresh scan issues a token");
+
+        let stale = scanner
+            .scan(script.clone(), home_str.clone())
+            .await
+            .expect("the second scan runs");
+        assert!(!stale.list_fresh, "the list was not rewritten: stale");
+        assert!(stale.preview_token.is_empty(), "a stale scan issues no token");
+
+        // The stale (empty) token and the earlier fresh one are both stale:
+        // the stale scan cleared the scanner's slot.
+        for token in [stale.preview_token.clone(), fresh.preview_token.clone()] {
+            match scanner
+                .apply(script.clone(), home_str.clone(), false, token)
+                .await
+            {
+                Err(MoleError::StalePreview) => {}
+                other => panic!("expected StalePreview, got {other:?}"),
+            }
+        }
+        assert!(!marker.exists(), "the refused token never spawns");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1525,6 +1606,7 @@ printf 'ok\n'"#,
         assert!(result.categories.is_empty());
         assert_eq!(result.stdout_text, "nothing to clean\n");
         assert!(result.whitelist.is_empty(), "an absent whitelist file is empty");
+        assert!(result.preview_token.is_empty(), "a stale scan issues no token");
         let _ = fs::remove_dir_all(&dir);
     }
 
@@ -1990,8 +2072,9 @@ exec /bin/sleep 30"#,
     /// around `apply` (the gate reads it at its spawn point).
     static ENV_LOCK: Mutex<()> = Mutex::new(());
 
-    /// A stub Mole that records its invocations: a dry run prints a preview
-    /// line, the apply prints a complete summary and touches the marker.
+    /// A stub Mole that records its invocations: a dry run produces a fresh
+    /// target list and prints a preview line, the apply prints a complete
+    /// summary and touches the marker.
     fn apply_stub(dir: &Path, name: &str, marker: &Path) -> (String, PathBuf) {
         let argv_file = dir.join(format!("{name}-argv"));
         let marker_str = marker.to_string_lossy().into_owned();
@@ -2001,6 +2084,8 @@ exec /bin/sleep 30"#,
             name,
             &format!(
                 r#"if [ "$1" = "clean" ] && [ "$2" = "--dry-run" ]; then
+    mkdir -p "$HOME/.config/mole"
+    printf '=== Caches ===\n%s/Library/Caches/example  # 4KB\n' "$HOME" > "$HOME/.config/mole/clean-list.txt"
     printf 'Dry Run Mode, Preview only, no deletions\n'
     printf 'System caches need sudo, run sudo -v && mo clean --dry-run for full preview\n'
 else

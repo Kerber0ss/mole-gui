@@ -78,6 +78,15 @@ if [[ "${1:-}" == "--check" ]]; then
     # Extra flags (for example --live) are forwarded to the live-capable checks.
     check_extra=("$@")
 
+    # The checks exercise the real apply gate from both sides: rebuild the
+    # core with the `destructive-clean` feature so CleanCheck can open the
+    # gate with the MOLE_GUI_CLEAN_APPLY token and run its stub `mo`. The
+    # app binary above keeps the default gated build — the env token is the
+    # release switch — and no check ever runs the real `mo clean`.
+    cargo build --locked --manifest-path core/Cargo.toml \
+        --target-dir "$build_dir/cargo" --target "$rust_target" \
+        --features bindgen,destructive-clean
+
     xcrun swiftc "${swift_flags[@]}" -module-name BridgeCheck \
         tests/BridgeCheck.swift MoleGUI/Services/MoleCLI.swift "$bindings/mole_core.swift" "$library" \
         -o "$build_dir/bridge-check"
@@ -127,10 +136,15 @@ if [[ "${1:-}" == "--check" ]]; then
 
     # The clean check drives the clean model and the local history store
     # against stubbed CLI scripts and isolated fixture data: fresh, stale and
-    # missing target lists, non-zero exit, cancellation, protect/unprotect,
-    # the apply-time safety rules, a real Trash move of temp files only, the
-    # SQLite history and the localization tables. No real CLI unless
-    # --live is passed manually (the dry run is read-only either way).
+    # missing target lists, non-zero exit, cancellation, preview tokens,
+    # protect/unprotect and the whitelist editor, the shared path rules, the
+    # apply gate (the stub is never invoked, the reason is localized), the
+    # stale-preview refusal, the report mapping on CleanApplyData fixtures,
+    # end-to-end applies on stubs with the gate token (complete, cancelled),
+    # the SQLite history, Mole's own history parse, the format arguments and
+    # the localization tables. No real `mo` and no sudo: the stub scripts in
+    # a temporary home carry the invocation markers. `--live` only adds a
+    # read-only real dry run.
     xcrun swiftc -target "$swift_target" -sdk "$sdk" -parse-as-library \
         -import-objc-header "$bindings/mole_coreFFI.h" \
         -module-name CleanCheck \

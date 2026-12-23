@@ -1,16 +1,23 @@
+import AppKit
 import SwiftUI
 
-/// The Clean section: `mo clean --dry-run` grouped by the CLI's categories,
-/// with the whitelist exclusions, the shared confirm/apply/report workflow and
-/// an honest picture of what a run actually did.
+/// The Clean section at full parity with `mo clean` (PLAN.md 06.1):
+/// `mo clean --dry-run` grouped by the CLI's categories, the whitelist
+/// exclusions with an editor, and the shared confirm/apply/report workflow.
 ///
 /// Dry-run preview is the only automatic behaviour. Applying requires an
-/// explicit confirmation and moves confirmed objects to the system Trash
-/// only; Trash contents and protected locations are never applied, and the
-/// confirmation says so. The CLI's own stdout stays available as diagnostics.
+/// explicit confirmation and runs one `mo clean` call — the CLI removes
+/// everything itself, irreversibly; the confirmation says so, shows the
+/// scope and keeps the Apply button behind the release gate until the build
+/// unlocks it. The CLI's own stdout stays available as diagnostics.
 struct CleanView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.l10n) private var l10n
+
+    /// The whitelist editor's draft pattern: the build resolves no macro
+    /// plugin for `@State` (the codebase keeps view state in observable
+    /// holders), so the field's text lives here.
+    @ObservedObject private var patternDraft = PatternDraftState()
 
     private var clean: CleanModel { model.clean }
 
@@ -52,7 +59,20 @@ struct CleanView: View {
     private var panel: some View {
         OperationPanel(controller: clean.controller,
                        showsPreviewItems: false,
-                       confirmNote: l10n.string("clean.confirmNote"))
+                       confirmNote: confirmNote,
+                       applyGate: clean.applyGateNote(l10n))
+    }
+
+    /// The confirmation warning: the CLI's own semantics — irreversible
+    /// `rm -rf`, a possible `~/.Trash` emptying, no undo, the Mole whitelist
+    /// as the only path protection — plus the scope this preview runs at.
+    /// Applying rescans from scratch, which the note itself states.
+    private var confirmNote: String {
+        var lines = [l10n.string("clean.confirmNote")]
+        if let preview = clean.preview {
+            lines.append(scopeText(preview.systemPreviewIncluded))
+        }
+        return lines.joined(separator: "\n")
     }
 
     @ViewBuilder
@@ -85,7 +105,11 @@ struct CleanView: View {
                         clean.cancel()
                     }
                     .controlSize(.small)
-                } else {
+                } else if case .previewReady = clean.controller.phase {
+                    // The rescan belongs to a ready preview only: during the
+                    // confirmation or an apply it would silently reset the
+                    // workflow, and after a report the panel's own buttons
+                    // take over.
                     Button(l10n.string("clean.rescan")) {
                         Task { await clean.load() }
                     }
@@ -108,8 +132,35 @@ struct CleanView: View {
                     }
                     Spacer()
                 }
+                HStack(spacing: 8) {
+                    // The scope indicator: whether the system section is in
+                    // this preview — visible before any confirmation.
+                    Label(scopeText(preview.systemPreviewIncluded),
+                          systemImage: preview.systemPreviewIncluded
+                          ? "lock.open" : "lock")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                    Spacer()
+                    if !preview.systemPreviewIncluded,
+                       case .previewReady = clean.controller.phase {
+                        // The system section needs the privileged preview;
+                        // macOS shows its own dialog inside the session.
+                        // Offered on a ready preview only — the
+                        // confirmation and the apply keep their workflow.
+                        Button(l10n.string("clean.systemPreviewButton")) {
+                            Task { await clean.loadSystemPreview() }
+                        }
+                        .controlSize(.small)
+                        .help(l10n.string("clean.systemPreviewNote"))
+                        .accessibilityHint(l10n.string("clean.systemPreviewNote"))
+                    }
+                }
             }
         }
+    }
+
+    private func scopeText(_ admin: Bool) -> String {
+        admin ? l10n.string("clean.scopeAdmin") : l10n.string("clean.scopeUser")
     }
 
     private var staleBanner: some View {
@@ -198,16 +249,7 @@ struct CleanView: View {
     private func cleanItemRow(_ item: CleanItem) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 6) {
-                    Text(CleanModel.displayName(of: item.path))
-                    if clean.trashPaths.contains(item.path) {
-                        // The GUI never applies Trash contents; say so here
-                        // instead of letting the apply skip it silently.
-                        Label(l10n.string("clean.inTrash"), systemImage: "trash")
-                            .font(.caption2)
-                            .foregroundStyle(.secondary)
-                    }
-                }
+                Text(CleanModel.displayName(of: item.path))
                 Text(item.path)
                     .font(.caption)
                     .foregroundStyle(.secondary)
@@ -245,7 +287,7 @@ struct CleanView: View {
     }
 
     private var whitelistSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
+        VStack(alignment: .leading, spacing: 6) {
             Text(l10n.string("clean.exclusions"))
                 .font(.subheadline.weight(.semibold))
             if clean.whitelist.isEmpty {
@@ -276,10 +318,57 @@ struct CleanView: View {
                     }
                 }
             }
+            // The editor: a typed pattern or the system panel; both go
+            // through the same validated flow, and every accepted change
+            // re-runs the preview.
+            HStack(spacing: 6) {
+                TextField(l10n.string("clean.exclusionsPlaceholder"),
+                          text: $patternDraft.text)
+                    .textFieldStyle(.roundedBorder)
+                    .onSubmit(addPattern)
+                Button(l10n.string("clean.exclusionsBrowse")) {
+                    browseForPattern()
+                }
+                Button(l10n.string("clean.exclusionsAdd")) {
+                    addPattern()
+                }
+                .disabled(patternDraft.text
+                    .trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            if let patternError = clean.patternError {
+                Text(patternError)
+                    .font(.caption)
+                    .foregroundStyle(.orange)
+            }
+        }
+    }
+
+    private func addPattern() {
+        guard clean.addPattern(patternDraft.text) != nil else { return }
+        patternDraft.text = ""
+    }
+
+    /// The system panel picks a directory or a file; its path goes through
+    /// the same validated flow as the typed field.
+    private func browseForPattern() {
+        let panel = NSOpenPanel()
+        panel.canChooseFiles = true
+        panel.canChooseDirectories = true
+        panel.allowsMultipleSelection = false
+        panel.prompt = l10n.string("clean.exclusionsAdd")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        if clean.addPattern(url.path) != nil {
+            patternDraft.text = ""
         }
     }
 
     private func bytes(_ value: Int64) -> String {
         ByteCountFormatter.string(fromByteCount: value, countStyle: .file)
     }
+}
+
+/// The whitelist editor's draft text holder (no `@State` macro plugin in
+/// this build; the codebase keeps view state in observable holders).
+private final class PatternDraftState: ObservableObject {
+    @Published var text = ""
 }

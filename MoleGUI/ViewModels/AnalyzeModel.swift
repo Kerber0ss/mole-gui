@@ -570,7 +570,8 @@ final class AnalyzeModel: ObservableObject {
             return .failed(detail: detail)
         case .Launch(let detail):
             return .launch(detail)
-        case .RelativePath, .Cancelled, .MissingVersion, .Storage:
+        case .RelativePath, .Cancelled, .MissingVersion, .Storage,
+             .ApplyDisabled, .StalePreview:
             return .generic
         }
     }

@@ -255,7 +255,8 @@ final class HistoryModel: ObservableObject {
             case .Storage(let detail), .InvalidPath(let detail):
                 return .storage(detail: detail)
             case .RelativePath, .Launch, .Cancelled, .TimedOut,
-                 .Failed, .MissingVersion, .Parse:
+                 .Failed, .MissingVersion, .Parse,
+                 .ApplyDisabled, .StalePreview:
                 return .storage(detail: String(describing: error))
             }
         }

@@ -7,15 +7,22 @@ private struct CheckFailure: Error, CustomStringConvertible {
 
 /// Verifies the Clean stage without the real Mole CLI: the scanner against
 /// stubbed `mo` scripts with an isolated home (fresh, stale and missing target
-/// lists, non-zero exit, cancellation reaping the child), the clean model
-/// (grouping, totals, the flat preview, protect/unprotect against a real
-/// whitelist file, the apply-time safety rules, a real Trash move of temp
-/// files only), the local SQLite history, Mole's own history parse, the
-/// overlapping-load guards of the shared workflow, the integer format
-/// arguments of the summary templates and the localization tables.
+/// lists, non-zero exit, cancellation reaping the child, preview tokens — a
+/// stale scan issues none), the clean model at full parity with `mo clean`
+/// (grouping, totals, the flat preview, protect/unprotect and the whitelist
+/// editor against a real whitelist file, the shared path rules, the apply
+/// gate, the stale-list and stale-preview refusals, the report mapping on
+/// `CleanApplyData` fixtures including the merged-stdout failure fallback,
+/// end-to-end applies on stubs with the gate token — complete, cancelled,
+/// interrupted, failed — the scope-selection wiring, the termination record),
+/// the local SQLite history, Mole's own history parse, the overlapping-load
+/// guards of the shared workflow, the integer format arguments of the summary
+/// templates and the localization tables.
 ///
-/// Nothing here empties a real cache: the only Trash moves are the check's own
-/// uniquely named temp files, removed from the Trash afterwards by exact path.
+/// Nothing here runs the real `mo` or sudo: the stub scripts in the check's
+/// temporary home carry the invocation markers, and the gate-closed checks
+/// prove the stub was never invoked. `--live` only adds a read-only real
+/// dry run.
 @main
 struct CleanCheck {
     static func main() async throws {
@@ -28,10 +35,13 @@ struct CleanCheck {
         let resourcePath = CommandLine.arguments[1]
         let live = CommandLine.arguments.contains("--live")
         try await runAllChecks(resourcePath: resourcePath, live: live)
-        print("Clean check passed: scanner stubs (fresh, stale, missing, exit, cancel), "
-            + "model grouping and flat preview, protect/unprotect, overlapping loads, "
-            + "safety rules, real Trash move, history store, Mole history parse, "
-            + "format arguments, localization"
+        print("Clean check passed: scanner stubs (fresh, stale, missing, exit, cancel, "
+            + "preview tokens), model grouping and flat preview, protect/unprotect, "
+            + "whitelist editor, overlapping loads, shared path rules, apply gate, "
+            + "stale-list and stale-preview refusals, report mapping, stub applies "
+            + "(complete, cancelled, interrupted, failed), scope selection, "
+            + "termination record, history store, Mole history parse, format "
+            + "arguments, localization"
             + "\(live ? ", live dry run" : "").")
     }
 
@@ -42,15 +52,47 @@ struct CleanCheck {
         try await labeled("scanner missing list") { try await checkScannerMissingList() }
         try await labeled("scanner non-zero exit") { try await checkScannerNonZeroExit() }
         try await labeled("scanner cancel reaps child") { try await checkScannerCancel() }
+        try await labeled("scanner preview tokens") { try await checkScannerPreviewTokens() }
         try await labeled("model grouping and flat preview") {
             try await checkModelGrouping(resourcePath: resourcePath)
         }
         try await labeled("model protect and unprotect") {
             try await checkModelWhitelist(resourcePath: resourcePath)
         }
+        try await labeled("whitelist editor") {
+            try await checkWhitelistEditor(resourcePath: resourcePath)
+        }
         try await labeled("overlapping loads") { try await checkOverlappingLoads() }
-        try await labeled("safety rules") { try checkSafetyRules() }
-        try await labeled("real trash move") { try await checkRealTrashMove(resourcePath: resourcePath) }
+        try await labeled("shared path rules") { try checkSafetyRules() }
+        // The gate-closed checks run before any check opens the gate with
+        // the MOLE_GUI_CLEAN_APPLY token.
+        try await labeled("apply gate blocks the CLI") {
+            try await checkApplyGate(resourcePath: resourcePath)
+        }
+        try await labeled("apply report mapping") {
+            try checkApplyReportMapping(resourcePath: resourcePath)
+        }
+        try await labeled("apply runs the stub") {
+            try await checkApplyStub(resourcePath: resourcePath)
+        }
+        try await labeled("cancelled apply records cancelled") {
+            try await checkApplyCancelledStub(resourcePath: resourcePath)
+        }
+        try await labeled("stale list blocks the apply") {
+            try await checkApplyStaleListGate(resourcePath: resourcePath)
+        }
+        try await labeled("interrupted apply records partial") {
+            try await checkApplyInterruptedStub(resourcePath: resourcePath)
+        }
+        try await labeled("failed apply records failed") {
+            try await checkApplyFailedStub(resourcePath: resourcePath)
+        }
+        try await labeled("apply scope selection") {
+            try checkApplyScopeSelection()
+        }
+        try await labeled("termination record") {
+            try await checkApplyTerminationRecord(resourcePath: resourcePath)
+        }
         try await labeled("history store") { try checkHistoryStore() }
         try await labeled("mole history parsing") { try await checkMoleHistoryParsing(resourcePath: resourcePath) }
         try await labeled("format arguments") { try checkFormatArguments(resourcePath: resourcePath) }
@@ -115,10 +157,17 @@ struct CleanCheck {
                     "whitelist: \(result.whitelist)")
         try require(result.stdoutText == "Clean Your Mac\nPotential space: 131KB\n",
                     "stdout kept: \(result.stdoutText)")
+        // The scan issues the preview token the apply will spend, and the
+        // system-section classification follows the CLI's own line.
+        try require(!result.previewToken.isEmpty, "a successful scan issues a token")
+        try require(!result.systemPreviewIncluded,
+                    "the stub said nothing about the system section")
     }
 
     /// A list that existed before and was not rewritten is stale: no
-    /// categories, but the stdout text still arrives.
+    /// categories, but the stdout text still arrives — and no token either:
+    /// the stale scan gives no working apply (nothing spawns) until a
+    /// preview this run produced the list.
     private static func checkScannerStaleList() async throws {
         let fixture = try Fixture(name: "scan-stale")
         defer { fixture.cleanup() }
@@ -128,14 +177,36 @@ struct CleanCheck {
         try "=== Old ===\n/old/path  # 1GB\n"
             .write(to: mole.appendingPathComponent("clean-list.txt"),
                    atomically: true, encoding: .utf8)
-        let script = try fixture.script(named: "mo-quiet", body: "printf 'Dry run complete\\n'")
+        let marker = fixture.directory.appendingPathComponent("marker")
+        let script = try fixture.script(named: "mo-quiet", body: """
+            if [ "$1" = "clean" ] && [ "$2" = "--dry-run" ]; then
+                printf 'Dry run complete\\n'
+            else
+                printf invoked > "\(marker.path)"
+                printf '=====\\nCleanup complete\\n=====\\n'
+            fi
+            """)
 
-        let result = try await CleanScanner().scan(executable: script, home: home.path)
+        let scanner = CleanScanner()
+        let result = try await scanner.scan(executable: script, home: home.path)
         try require(!result.listFresh, "an untouched list is stale")
         try require(result.categories.isEmpty, "a stale list is never parsed")
         try require(result.itemCount == 0 && result.totalBytes == 0)
         try require(result.summary == nil)
         try require(result.stdoutText == "Dry run complete\n")
+        try require(result.previewToken.isEmpty, "a stale scan issues no token")
+
+        // The stale scan gives no working apply: the empty token is refused
+        // before the gate and the stub never runs.
+        do {
+            _ = try await scanner.apply(executable: script, home: home.path,
+                                        withAdmin: false, previewToken: "")
+            throw CheckFailure(description: "Expected StalePreview for the stale scan")
+        } catch MoleError.StalePreview {
+            // Expected.
+        }
+        try require(!FileManager.default.fileExists(atPath: marker.path),
+                    "a stale scan never spawns the apply")
     }
 
     /// An absent list stays absent; an absent whitelist file is empty.
@@ -217,6 +288,59 @@ struct CleanCheck {
         _ = try await wait(upTo: deadline(5)) { processAlive(pid) ? nil : true }
     }
 
+    /// The preview token belongs to the scanner that issued it: every scan
+    /// with a fresh target list issues one, and a superseded, empty or
+    /// foreign token is `StalePreview` before anything spawns.
+    private static func checkScannerPreviewTokens() async throws {
+        let fixture = try Fixture(name: "scan-tokens")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let marker = fixture.directory.appendingPathComponent("marker")
+        let script = try fixture.script(named: "mo-tokens", body: """
+            if [ "$1" = "clean" ] && [ "$2" = "--dry-run" ]; then
+                mkdir -p "$HOME/.config/mole"
+                printf '=== C ===\\n%s/Library/Caches/example  # 4KB\\n' "$HOME" > "$HOME/.config/mole/clean-list.txt"
+                printf 'Dry run complete\\n'
+            else
+                printf invoked > "\(marker.path)"
+                printf '=====\\nCleanup complete\\n=====\\n'
+            fi
+            """)
+
+        let first = CleanScanner()
+        let previewA = try await first.scan(executable: script, home: home.path)
+        let previewB = try await first.scan(executable: script, home: home.path)
+        try require(!previewA.previewToken.isEmpty, "the first scan issues a token")
+        try require(previewA.previewToken != previewB.previewToken,
+                    "every scan issues a fresh token")
+
+        // A stale, empty or whitespace token is refused before the gate —
+        // and the stub never runs.
+        for stale in ["", "  ", previewA.previewToken] {
+            do {
+                _ = try await first.apply(executable: script, home: home.path,
+                                          withAdmin: false, previewToken: stale)
+                throw CheckFailure(description:
+                    "Expected StalePreview for \(stale.debugDescription)")
+            } catch MoleError.StalePreview {
+                // Expected.
+            }
+        }
+        // Another scanner's fresh token is stale for this one too: the token
+        // binds the preview to the very scanner that issued it.
+        let other = CleanScanner()
+        let previewC = try await other.scan(executable: script, home: home.path)
+        do {
+            _ = try await first.apply(executable: script, home: home.path,
+                                      withAdmin: false, previewToken: previewC.previewToken)
+            throw CheckFailure(description: "Expected StalePreview for a foreign token")
+        } catch MoleError.StalePreview {
+            // Expected.
+        }
+        try require(!FileManager.default.fileExists(atPath: marker.path),
+                    "a refused token never spawns the CLI")
+    }
+
     // MARK: Model
 
     /// A successful scan groups the categories, sums the known sizes, keeps
@@ -279,6 +403,15 @@ struct CleanCheck {
         try require(second.label == "cache-file.txt")
         try require(second.size == "4KB")
         try require(flat.heading == "Clean", "heading: \(flat.heading)")
+
+        // The preview token and the scope travel with the preview: the apply
+        // spends the token through the very scanner that issued it, and an
+        // ordinary preview excludes the system section.
+        try require(!preview.previewToken.isEmpty, "the preview carries its token")
+        try require(model.previewToken == preview.previewToken,
+                    "the model holds the fresh token")
+        try require(!preview.systemPreviewIncluded,
+                    "an ordinary preview excludes the system section")
 
         // The preview is recorded in the local history (the phase sink runs
         // through a task hop, so wait for it).
@@ -390,6 +523,148 @@ struct CleanCheck {
                     "programmatic reloads do not record previews: \(previewRows.count)")
     }
 
+    /// The editor's add flow — the typed field or the «Обзор…» panel: the
+    /// strict validator checks the pattern (a path inside the home becomes
+    /// `~/…`; `/`, the home itself, `..`, relative and empty values are
+    /// refused), a duplicate is refused with a localized reason, the file is
+    /// written next to the comments and the special token, and every accepted
+    /// change re-runs the preview without recording another preview row.
+    @MainActor
+    private static func checkWhitelistEditor(resourcePath: String) async throws {
+        let fixture = try Fixture(name: "wl-editor")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let mole = home.appendingPathComponent(".config/mole", isDirectory: true)
+        try FileManager.default.createDirectory(at: mole, withIntermediateDirectories: true)
+        let whitelistFile = mole.appendingPathComponent("whitelist")
+        try "# header\nFINDER_METADATA\n"
+            .write(to: whitelistFile, atomically: true, encoding: .utf8)
+
+        let target = home.appendingPathComponent("Library/Caches/example").path
+        let runsFile = fixture.directory.appendingPathComponent("runs.txt")
+        let script = try fixture.script(named: "mo-wl-editor", body: """
+            [ "$1" = "clean" ] && [ "$2" = "--dry-run" ] || exit 2
+            echo run >> "\(runsFile.path)"
+            mkdir -p "$HOME/.config/mole"
+            cat > "$HOME/.config/mole/clean-list.txt" <<'MOLE_LIST'
+            === C ===
+            \(target)  # 4KB
+            MOLE_LIST
+            printf 'ok\\n'
+            """)
+        let history = HistoryModel(path: fixture.directory
+            .appendingPathComponent("history.sqlite3").path)
+        let model = CleanModel(history: history)
+        let englishTable = L10n.table(language: "en", resourcePath: resourcePath)
+        model.setLocalization(L10n(languageIdentifier: "en", table: englishTable))
+        await model.load(executableOverride: script, homeOverride: home.path)
+        // Give the explicit load's preview row a moment before the first
+        // programmatic reload sets its suppression flag.
+        try await Task.sleep(for: .milliseconds(300))
+
+        // The validator itself: the strict gate of the editor.
+        try require(try validateWhitelistPattern(pattern: "~/Library/Caches/foo",
+                                                 home: home.path)
+                        == "~/Library/Caches/foo",
+                    "a ~/… pattern keeps its shape")
+        try require(try validateWhitelistPattern(pattern: target, home: home.path)
+                        == "~/Library/Caches/example",
+                    "a path inside the home normalizes to ~/…")
+        try require(try validateWhitelistPattern(pattern: "/opt/homebrew/Cellar/x*",
+                                                 home: home.path)
+                        == "/opt/homebrew/Cellar/x*",
+                    "a path outside the home stays absolute; globs survive")
+        for bad in ["/", "", "   ", "relative/path", home.path, "~/Library/../.."] {
+            do {
+                _ = try validateWhitelistPattern(pattern: bad, home: home.path)
+                throw CheckFailure(description:
+                    "Expected a rejection for \(bad.debugDescription)")
+            } catch MoleError.InvalidPath {
+                // Expected: `/`, the home itself, `..`, relative and empty.
+            }
+        }
+
+        // The editor's add flow: the panel's path lands in the file in its
+        // short form, next to the comments and the special token.
+        let stored = model.addPattern(target)
+        try require(stored == "~/Library/Caches/example",
+                    "stored pattern: \(String(describing: stored))")
+        try require(model.patternError == nil,
+                    "an accepted change carries no error: \(String(describing: model.patternError))")
+        try require(model.whitelist == ["FINDER_METADATA", "~/Library/Caches/example"],
+                    "the model mirrors the file: \(model.whitelist)")
+        var text = try String(contentsOf: whitelistFile, encoding: .utf8)
+        try require(text.contains("# header") && text.contains("FINDER_METADATA"),
+                    "comments and tokens survive: \(text)")
+        try require(text.contains("~/Library/Caches/example"),
+                    "the short form was written: \(text)")
+
+        // The accepted change re-ran the preview (the stub records every
+        // scan) without adding a preview history row.
+        _ = try await wait(upTo: deadline(5)) {
+            ((try? runCount(of: runsFile)) ?? 0) >= 2 ? true : nil
+        }
+        try await Task.sleep(for: .milliseconds(250))
+        history.refresh()
+        try require(history.records.filter { $0.status == "preview" }.count == 1,
+                    "the programmatic reload records no preview row")
+
+        // A duplicate is refused with a localized reason — in both spellings
+        // of the same pattern — and the file keeps exactly one line.
+        let duplicate = try require(englishTable["clean.exclusionsDuplicate"],
+                                    "the EN table covers the key")
+        try require(model.addPattern(target) == nil, "the absolute duplicate is refused")
+        try require(model.addPattern("~/Library/Caches/example") == nil,
+                    "the short-form duplicate is refused")
+        try require(model.patternError == duplicate,
+                    "the duplicate reason: \(String(describing: model.patternError))")
+        text = try String(contentsOf: whitelistFile, encoding: .utf8)
+        try require(text.components(separatedBy: "~/Library/Caches/example").count == 2,
+                    "the duplicate never reaches the file: \(text)")
+
+        // The duplicate gate folds the case of a non-glob path: the same
+        // protection spelled differently is the same pattern (macOS paths
+        // are case-insensitive).
+        try require(model.addPattern("~/Library/CACHES/EXAMPLE") == nil,
+                    "the case-variant duplicate is refused")
+        try require(model.patternError == duplicate,
+                    "the case variant carries the duplicate reason")
+
+        // The rejected shapes leave the file untouched, with a localized
+        // reason carrying the validator's detail.
+        let invalidReason = try require(englishTable["clean.exclusionsInvalid"],
+                                        "the EN table covers the key")
+        let invalidPrefix = invalidReason.replacingOccurrences(of: "%@", with: "")
+        for bad in ["/", "relative/path", "  "] {
+            try require(model.addPattern(bad) == nil, "\(bad.debugDescription) must be refused")
+            try require(model.patternError?.hasPrefix(invalidPrefix) == true,
+                        "the refusal is localized: \(String(describing: model.patternError))")
+        }
+        text = try String(contentsOf: whitelistFile, encoding: .utf8)
+        try require(!text.contains("relative/path"), "the rejected shapes stay out: \(text)")
+
+        // Removal drops only the exact pattern; the built-in token stays.
+        model.unprotect(pattern: "~/Library/Caches/example")
+        try require(model.whitelist == ["FINDER_METADATA"],
+                    "after removal: \(model.whitelist)")
+        text = try String(contentsOf: whitelistFile, encoding: .utf8)
+        try require(text.contains("# header") && text.contains("FINDER_METADATA")
+                        && !text.contains("Caches/example"),
+                    "the file keeps everything else: \(text)")
+
+        // A glob compares exactly — its case is the matcher's business — so
+        // both spellings are distinct patterns and both reach the file.
+        let globA = try require(model.addPattern("~/Library/Mobile Documents*"),
+                                "the first glob is accepted")
+        let globB = try require(model.addPattern("~/Library/Mobile documents*"),
+                                "the case-variant glob is a different pattern")
+        try require(globA != globB, "globs compare exactly: \(globA)/\(globB)")
+        text = try String(contentsOf: whitelistFile, encoding: .utf8)
+        try require(text.contains("~/Library/Mobile Documents*")
+                        && text.contains("~/Library/Mobile documents*"),
+                    "both glob spellings reach the file: \(text)")
+    }
+
     /// The number of lines the stub `mo` scripts appended to `runs.txt`.
     private static func runCount(of url: URL) throws -> Int {
         let text = (try? String(contentsOf: url, encoding: .utf8)) ?? ""
@@ -464,6 +739,14 @@ struct CleanCheck {
                         == "4.8 GB потенциально · объектов: 1382",
                     "RU previewSummary: \(russian.string("clean.previewSummary", ["4.8 GB", 1382]))")
 
+        // clean.apply.exitOnly: "%d" — the exit code crosses as an integer.
+        try require(english.string("clean.apply.exitOnly", [3])
+                        == "The Mole CLI exited with code 3.",
+                    "EN exitOnly: \(english.string("clean.apply.exitOnly", [3]))")
+        try require(russian.string("clean.apply.exitOnly", [3])
+                        == "Mole CLI завершился с кодом 3.",
+                    "RU exitOnly: \(russian.string("clean.apply.exitOnly", [3]))")
+
         // history.mole.counts: "%1$d sessions · %2$d deletions"
         try require(english.string("history.mole.counts", [3, 7])
                         == "3 sessions · 7 deletions", "EN mole counts")
@@ -479,8 +762,13 @@ struct CleanCheck {
                     "RU record summary")
     }
 
-    // MARK: Safety rules (no Trash moves)
+    // MARK: Shared path rules
 
+    /// The shared path rules the Apps section borrows from this model: the
+    /// absolute standardized path shape and the Trash membership. The Clean
+    /// section itself applies through the CLI and checks nothing per item
+    /// anymore — the protected roots, the whitelist coverage and the
+    /// preview-time snapshot are the Apps model's own now.
     @MainActor
     private static func checkSafetyRules() throws {
         let fixture = try Fixture(name: "safety")
@@ -498,264 +786,691 @@ struct CleanCheck {
         try require(CleanModel.standardizedApplyPath("/Users/x/My  Cache") == "/Users/x/My  Cache",
                     "inner spaces survive")
 
-        // Protected roots (canonical spelling): the deep roots and the exact
-        // ones. The home roots are checked against the real home because the
-        // fixture home lives in the open per-user temp directory.
-        let realHome = FileManager.default.homeDirectoryForCurrentUser.path
-        for protectedPath in [
-            "/", "/Users",
-            "/System/Library/LaunchDaemons", "/usr/lib", "/bin/ls", "/sbin/x",
-            "/etc/hosts", "/private/tmp/x", "/Library/Caches",
-            "/Applications/Mole GUI.app", "/var/log/system.log", "/tmp/scratch",
-            "/Volumes/External/disk",
-            realHome, realHome + "/Library", realHome + "/Library/Caches",
-            realHome + "/Library/Logs", realHome + "/Library/Application Support",
-            realHome + "/.Trash", realHome + "/.Trash/some file",
-        ] {
-            let homeForCheck = protectedPath.hasPrefix(realHome) ? realHome : homePath
-            try require(CleanModel.isProtected(protectedPath, home: homeForCheck),
-                        "\(protectedPath) must be protected")
-        }
-        // Children of the exact roots stay applicable — that is the clean
-        // material itself.
-        for openPath in [
-            realHome + "/Desktop/x", realHome + "/Library/Caches/com.example.app",
-            realHome + "/Library/Mail/x", realHome + "/Documents/x",
-            "/Users/example/x", NSTemporaryDirectory() + "mole-safety-x",
-        ] {
-            try require(!CleanModel.isProtected(openPath, home: realHome),
-                        "\(openPath) must stay applicable")
-        }
-
-        // The whole per-user temporary container stays trashable, including
-        // the scratch directories beside the "T" one (the clang ModuleCache
-        // lives under "C/").
-        let tempRoot = NSTemporaryDirectory()
-        let container = (tempRoot as NSString).deletingLastPathComponent
-        try require(!CleanModel.isProtected(tempRoot + "mole-check-x", home: realHome),
-                    "the temporary directory's contents stay applicable")
-        try require(!CleanModel.isProtected(container + "/C/mole-check", home: realHome),
-                    "the per-user container's other scratch directories stay applicable")
-        try require(CleanModel.isProtected("/private/var/log", home: realHome),
-                    "the generic /var roots stay protected")
-
         // The Trash and everything inside it.
         try require(CleanModel.isInTrash(homePath + "/.Trash", home: homePath))
         try require(CleanModel.isInTrash(homePath + "/.Trash/x", home: homePath))
         try require(!CleanModel.isInTrash(homePath + "/Desktop/x", home: homePath))
-
-        // The decision function on real temp files (read-only).
-        let file = fixture.directory.appendingPathComponent("target.txt")
-        try "content".write(to: file, atomically: true, encoding: .utf8)
-        let item = OperationItem(id: file.path, label: "target.txt",
-                                 detail: file.path, size: nil)
-        let snapshot = try require(CleanModel.objectSnapshot(of: file.path),
-                                   "the fixture file must snapshot")
-        try require(snapshot.identity != nil, "the identity must be readable")
-        try require(CleanModel.trashSkipReason(item: item, snapshot: snapshot,
-                                               whitelist: [], home: homePath) == nil,
-                    "a matching snapshot passes every check")
-
-        // No snapshot identity is a change, not a move.
-        try require(CleanModel.trashSkipReason(item: item, snapshot: nil,
-                                               whitelist: [], home: homePath) == .changed)
-        try require(CleanModel.trashSkipReason(
-            item: item,
-            snapshot: CleanObjectSnapshot(identity: nil, isDirectory: false),
-            whitelist: [], home: homePath) == .changed)
-
-        // A replaced object (same path, different inode) is a change.
-        try FileManager.default.removeItem(at: file)
-        try "different content!".write(to: file, atomically: true, encoding: .utf8)
-        try require(CleanModel.trashSkipReason(item: item, snapshot: snapshot,
-                                               whitelist: [], home: homePath) == .changed,
-                    "a replaced object must be refused")
-
-        // A missing object is skipped, never an error.
-        try FileManager.default.removeItem(at: file)
-        try require(CleanModel.trashSkipReason(item: item, snapshot: nil,
-                                               whitelist: [], home: homePath) == .missing)
-
-        // A symbolic link is skipped before anything else reads it.
-        try "content".write(to: file, atomically: true, encoding: .utf8)
-        let link = fixture.directory.appendingPathComponent("link.txt")
-        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: file)
-        let linkItem = OperationItem(id: link.path, label: "link.txt",
-                                     detail: link.path, size: nil)
-        try require(CleanModel.trashSkipReason(item: linkItem,
-                                               snapshot: CleanModel.objectSnapshot(of: link.path),
-                                               whitelist: [], home: homePath) == .symlink)
-
-        // Protected locations and the Trash refuse in the full flow too.
-        let applications = OperationItem(id: "/Applications", label: "Applications",
-                                         detail: nil, size: nil)
-        try require(CleanModel.trashSkipReason(item: applications,
-                                               snapshot: CleanModel.objectSnapshot(of: "/Applications"),
-                                               whitelist: [], home: homePath) == .protectedRoot)
-        let trashDirectory = home.appendingPathComponent(".Trash", isDirectory: true)
-        try FileManager.default.createDirectory(at: trashDirectory, withIntermediateDirectories: true)
-        let trashFile = trashDirectory.appendingPathComponent("leftover.txt")
-        try "old".write(to: trashFile, atomically: true, encoding: .utf8)
-        let trashItem = OperationItem(id: trashFile.path, label: "leftover.txt",
-                                      detail: nil, size: nil)
-        try require(CleanModel.trashSkipReason(item: trashItem,
-                                               snapshot: CleanModel.objectSnapshot(of: trashFile.path),
-                                               whitelist: [], home: homePath) == .trash,
-                    "Trash contents are never applied")
-
-        // Whitelist patterns: exact, directory prefix, glob, tilde; a special
-        // token matches no path; a prefix must end at a separator.
-        let covered = homePath + "/Library/Caches/example"
-        try require(CleanModel.whitelistCovers(covered, patterns: [covered], home: homePath))
-        try require(CleanModel.whitelistCovers(covered + "/inner", patterns: [covered],
-                                               home: homePath),
-                    "a directory prefix covers its children")
-        try require(!CleanModel.whitelistCovers(covered + "x", patterns: [covered],
-                                                home: homePath))
-        try require(CleanModel.whitelistCovers(homePath + "/Library/Mobile Documents/x",
-                                               patterns: [homePath + "/Library/Mobile Documents*"],
-                                               home: homePath),
-                    "the glob spans spaces")
-        try require(CleanModel.whitelistCovers(homePath + "/Library/Caches/x",
-                                               patterns: ["~/Library/Caches/*"],
-                                               home: homePath),
-                    "tilde expands against the home")
-        try require(!CleanModel.whitelistCovers(covered, patterns: ["FINDER_METADATA"],
-                                                home: homePath),
-                    "a special token matches no path")
-        // A glob covers the contents of the directories it matches: the
-        // documented pattern shape protects a cache directory and everything
-        // inside it, while a sibling stays applicable.
-        let globPattern = "/Users/*/Library/Caches/com.example.app"
-        let globDir = "/Users/test/Library/Caches/com.example.app"
-        try require(CleanModel.whitelistCovers(globDir, patterns: [globPattern],
-                                               home: homePath),
-                    "the glob covers the directory itself")
-        try require(CleanModel.whitelistCovers(globDir + "/Cache.db", patterns: [globPattern],
-                                               home: homePath),
-                    "the glob covers the directory's contents")
-        try require(!CleanModel.whitelistCovers("/Users/test/Library/Caches/other.db",
-                                                patterns: [globPattern],
-                                                home: homePath),
-                    "a sibling stays applicable")
-        // The whitelist compares lexically, the protection canonically: a
-        // pattern matching either spelling covers the path.
-        try require(CleanModel.whitelistCovers("/tmp/mole-check-x",
-                                               patterns: ["/private/tmp/mole-check-x"],
-                                               home: homePath),
-                    "the canonical spelling covers the lexical path")
-        // The pattern itself may be spelled through a symlinked prefix: a
-        // non-glob pattern is also compared in its canonical form.
-        try require(CleanModel.whitelistCovers("/private/tmp/mole-check-x",
-                                               patterns: ["/tmp/mole-check-x"],
-                                               home: homePath),
-                    "the lexical pattern covers the canonical path")
-        let finalSnapshot = try require(CleanModel.objectSnapshot(of: file.path),
-                                        "the fixture file must snapshot again")
-        try require(CleanModel.trashSkipReason(item: item, snapshot: finalSnapshot,
-                                               whitelist: [file.path], home: homePath) == .whitelisted,
-                    "a whitelisted path is skipped")
     }
 
-    // MARK: Real Trash move
+    // MARK: Apply
 
-    /// The full confirmed apply on temp files only: the existing files move to
-    /// the system Trash (the report carries them, the originals are gone), the
-    /// missing file and the symlink skip with localized reasons, and the run
-    /// is recorded as applied. The check removes its own Trash items by exact
-    /// path afterwards; the rest of the Trash is untouched.
+    /// The release gate, end to end: with the gate closed (no
+    /// `MOLE_GUI_CLEAN_APPLY` token in this process) the model refuses the
+    /// confirmed apply — the localized reason reaches the failure phase and
+    /// the history, and the stub `mo` never runs (its marker stays absent).
     @MainActor
-    private static func checkRealTrashMove(resourcePath: String) async throws {
-        let fixture = try Fixture(name: "trash")
+    private static func checkApplyGate(resourcePath: String) async throws {
+        let fixture = try Fixture(name: "apply-gate")
         defer { fixture.cleanup() }
         let home = try fixture.makeHome()
-        let unique = UUID().uuidString
-        let fileA = fixture.directory.appendingPathComponent("mole-clean-a-\(unique).txt")
-        let fileB = fixture.directory.appendingPathComponent("mole-clean-b-\(unique).txt")
-        try "alpha".write(to: fileA, atomically: true, encoding: .utf8)
-        try "beta".write(to: fileB, atomically: true, encoding: .utf8)
-        let missingPath = fixture.directory
-            .appendingPathComponent("mole-clean-gone-\(unique).txt").path
-        let linkPath = fixture.directory
-            .appendingPathComponent("mole-clean-link-\(unique).txt").path
-        try FileManager.default.createSymbolicLink(at: URL(fileURLWithPath: linkPath),
-                                                   withDestinationURL: fileA)
-
-        let script = try fixture.script(named: "mo-trash", body: """
-            [ "$1" = "clean" ] && [ "$2" = "--dry-run" ] || exit 2
-            mkdir -p "$HOME/.config/mole"
-            cat > "$HOME/.config/mole/clean-list.txt" <<'MOLE_LIST'
-            === User essentials ===
-            \(fileA.path)  # 4KB
-            \(fileB.path)  # 4KB
-            \(missingPath)  # 0B
-            \(linkPath)  # 0B
+        let caches = home.appendingPathComponent("Library/Caches/example").path
+        let marker = fixture.directory.appendingPathComponent("marker")
+        let script = try fixture.script(named: "mo-gated", body: """
+            if [ "$1" = "clean" ] && [ "$2" = "--dry-run" ]; then
+                mkdir -p "$HOME/.config/mole"
+                cat > "$HOME/.config/mole/clean-list.txt" <<'MOLE_LIST'
+            === C ===
+            \(caches)  # 4KB
             MOLE_LIST
-            printf 'Dry run complete\\n'
+                printf 'Dry run complete\\n'
+            else
+                printf invoked > "\(marker.path)"
+                printf '=====\\nCleanup complete\\n=====\\n'
+            fi
             """)
         let history = HistoryModel(path: fixture.directory
             .appendingPathComponent("history.sqlite3").path)
         let model = CleanModel(history: history)
         let englishTable = L10n.table(language: "en", resourcePath: resourcePath)
-        model.setLocalization(L10n(languageIdentifier: "en", table: englishTable))
+        let english = L10n(languageIdentifier: "en", table: englishTable)
+        model.setLocalization(english)
         await model.load(executableOverride: script, homeOverride: home.path)
-        guard case .previewReady(let flat) = model.controller.phase else {
-            throw CheckFailure(description: "Expected a ready preview, got \(model.controller.phase)")
-        }
-        try require(flat.items.count == 4, "four preview items")
+        try require(model.scanState == .ready, "scan state: \(model.scanState)")
 
-        model.controller.requestConfirmation()
-        model.controller.applyConfirmed()
+        // The gate reports unavailable, and the interface explains the
+        // disabled Apply button with the gate note.
+        try require(!cleanApplyAvailable(), "the gate is closed without the token")
+        try require(!model.applyAvailable, "the model mirrors the gate")
+        let gateNote = try require(englishTable["clean.apply.gateNote"],
+                                   "the EN table covers the key")
+        try require(model.applyGateNote(english) == gateNote,
+                    "the gate note explains the disabled button")
+
+        let controller = model.controller
+        controller.requestConfirmation()
+        controller.applyConfirmed()
+        let message = try await wait(upTo: deadline(10)) { () -> String? in
+            if case .failed(let message) = controller.phase { return message }
+            return nil
+        }
+        let reason = try require(englishTable["clean.apply.disabled"],
+                                 "the EN table covers the key")
+        try require(message == reason,
+                    "the refusal is the localized gate reason: \(message)")
+        try require(!FileManager.default.fileExists(atPath: marker.path),
+                    "the gated apply never invokes the CLI")
+
+        // The run that never reached the CLI records zeroes and failed,
+        // carrying the refusal as its message.
+        let record = try await wait(upTo: deadline(5)) {
+            history.refresh()
+            return history.records.first { $0.status == "failed" }
+        }
+        try require(record.section == "clean")
+        try require(record.itemCount == 0 && record.totalBytes == 0,
+                    "a gated run records zeroes")
+        try require(record.message == reason,
+                    "the record carries the refusal: \(String(describing: record.message))")
+    }
+
+    /// The report mapping on `CleanApplyData` fixtures: the «Removed: …»
+    /// line becomes the applied entry (a singular count keeps its own word),
+    /// the CLI's scope/system-section lines become skips, a failed run
+    /// carries its stderr — or, when a pty session merged the streams and
+    /// stderr is empty, its stdout tail — or its exit code when both are
+    /// empty, and a complete run without a «Removed:» line falls back to
+    /// the CLI's own completion heading (the report quotes the CLI).
+    private static func checkApplyReportMapping(resourcePath: String) throws {
+        let englishTable = L10n.table(language: "en", resourcePath: resourcePath)
+        let english = L10n(languageIdentifier: "en", table: englishTable)
+
+        // A complete run: the applied entry is the CLI's own summary line.
+        let complete = CleanApplyData(
+            status: .complete,
+            removedLabel: "1.2GB",
+            removedBytes: 1_200_000_000,
+            itemCount: 42,
+            admin: false,
+            summary: "Free space: 234.12GB (+1.2GB)",
+            stdoutText: "=====\nCleanup complete\n"
+                + "Removed: 1.2GB · 42 items\n"
+                + "Free space: 234.12GB (+1.2GB)\n=====",
+            stderrText: "",
+            exitCode: 0)
+        let entries = CleanModel.applyReportEntries(complete, l10n: english)
+        try require(entries.applied == ["Removed: 1.2GB · 42 items"],
+                    "the applied entry is the CLI summary: \(entries.applied)")
+        try require(entries.skipped.isEmpty && entries.failures.isEmpty)
+
+        // A singular count keeps its own word.
+        let singular = CleanApplyData(status: .complete, removedLabel: "4KB",
+                                      removedBytes: 4_000, itemCount: 1, admin: false,
+                                      summary: nil, stdoutText: "", stderrText: "",
+                                      exitCode: 0)
+        try require(CleanModel.applyReportEntries(singular, l10n: english).applied
+                        == ["Removed: 4KB · 1 item"],
+                    "the singular count keeps its word")
+
+        // The scope lines of a run become skips; a run without them has none.
+        let scoped = CleanApplyData(
+            status: .cancelled, removedLabel: nil, removedBytes: nil, itemCount: 0,
+            admin: false, summary: nil,
+            stdoutText: "System-level cleanup skipped, requires sudo\n"
+                + "=====\nCleanup cancelled\n=====",
+            stderrText: "", exitCode: 0)
+        let cancelled = CleanModel.applyReportEntries(scoped, l10n: english)
+        try require(cancelled.skipped == ["System-level cleanup skipped, requires sudo"],
+                    "the system-section line is a skip: \(cancelled.skipped)")
+        try require(cancelled.applied.isEmpty,
+                    "a cancelled run without a «Removed:» line applied nothing")
+        let enabled = CleanApplyData(
+            status: .complete, removedLabel: "4KB", removedBytes: 4_000, itemCount: 1,
+            admin: true, summary: nil,
+            stdoutText: "System-level cleanup enabled, sudo session active\n"
+                + "Cleanup complete\nRemoved: 4KB · 1 item\n",
+            stderrText: "", exitCode: 0)
+        try require(CleanModel.applyScopeLines(enabled).isEmpty,
+                    "the enabled line is the admin confirmation, not a skip")
+
+        // A failed run carries its stderr; an empty stderr carries the exit.
+        let failed = CleanApplyData(status: .failed, removedLabel: nil, removedBytes: nil,
+                                    itemCount: 0, admin: false, summary: nil,
+                                    stdoutText: "refuse_cleanup_without_write_access\n",
+                                    stderrText: "refuse_cleanup_without_write_access\n",
+                                    exitCode: 1)
+        let failedEntries = CleanModel.applyReportEntries(failed, l10n: english)
+        try require(failedEntries.failures["mo clean"] == "refuse_cleanup_without_write_access",
+                    "the failure carries the CLI's stderr: \(failedEntries.failures)")
+        let silent = CleanApplyData(status: .failed, removedLabel: nil, removedBytes: nil,
+                                    itemCount: 0, admin: false, summary: nil,
+                                    stdoutText: "", stderrText: "", exitCode: 3)
+        let exitReason = try require(englishTable["clean.apply.exitOnly"],
+                                     "the EN table covers the key")
+        try require(CleanModel.applyReportEntries(silent, l10n: english).failures["mo clean"]
+                        == String(format: exitReason, 3),
+                    "an empty stderr and stdout carry the exit code")
+
+        // The stdout tail rule: the last meaningful line after the final
+        // divider, blanks and dividers skipped; nothing when the tail is
+        // empty. A pty session merges stdout and stderr, so an admin
+        // apply's refusal arrives with an empty stderr and quotes its last
+        // line instead of the bare exit code.
+        let divided = CleanApplyData(status: .failed, removedLabel: nil, removedBytes: nil,
+                                     itemCount: 0, admin: true, summary: nil,
+                                     stdoutText: "noise\n=====\nmo: a password is required\n",
+                                     stderrText: "", exitCode: 1)
+        try require(CleanModel.lastStdoutLine(divided) == "mo: a password is required",
+                    "the tail after the divider is the failure")
+        let trailingDividers = CleanApplyData(status: .failed, removedLabel: nil,
+                                              removedBytes: nil, itemCount: 0, admin: true,
+                                              summary: nil, stdoutText: "=====\n=====\n",
+                                              stderrText: "", exitCode: 1)
+        try require(CleanModel.lastStdoutLine(trailingDividers) == nil,
+                    "a divider-only tail carries nothing")
+        let ptyFailed = CleanApplyData(status: .failed, removedLabel: nil, removedBytes: nil,
+                                       itemCount: 0, admin: true, summary: nil,
+                                       stdoutText: "sudo: a password is required\n",
+                                       stderrText: "", exitCode: 1)
+        try require(CleanModel.applyFailureDetail(ptyFailed, l10n: english)
+                        == "sudo: a password is required",
+                    "the merged stdout feeds the failure")
+
+        // A complete run without a «Removed:» line falls back to the CLI's
+        // own completion heading — the report quotes the CLI verbatim, so
+        // the fallback is the CLI's wording too, never a localized mix; a
+        // nil removed label carries no summary.
+        let bare = CleanApplyData(status: .complete, removedLabel: nil, removedBytes: nil,
+                                  itemCount: 0, admin: true, summary: nil,
+                                  stdoutText: "Cleanup complete\n", stderrText: "",
+                                  exitCode: 0)
+        try require(CleanModel.applyReportEntries(bare, l10n: english).applied == ["Cleanup complete"],
+                    "the completion fallback is the CLI heading")
+        try require(CleanModel.removedSummary(bare) == nil)
+    }
+
+    /// The confirmed apply, end to end on a stub `mo` with the gate opened
+    /// by the env token: the stub — not the real Mole — runs (the marker and
+    /// the argv prove it), the report carries the CLI's summary and its
+    /// scope skip, the run is recorded with the CLI's own numbers and facts,
+    /// and the preview token is spent — a second apply needs a fresh
+    /// preview.
+    @MainActor
+    private static func checkApplyStub(resourcePath: String) async throws {
+        let fixture = try Fixture(name: "apply-stub")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let caches = home.appendingPathComponent("Library/Caches/example").path
+        let marker = fixture.directory.appendingPathComponent("marker")
+        let argvFile = fixture.directory.appendingPathComponent("argv")
+        let script = try fixture.script(named: "mo-apply-stub", body: """
+            if [ "$1" = "clean" ] && [ "$2" = "--dry-run" ]; then
+                mkdir -p "$HOME/.config/mole"
+                cat > "$HOME/.config/mole/clean-list.txt" <<'MOLE_LIST'
+            === C ===
+            \(caches)  # 4KB
+            MOLE_LIST
+                printf 'System caches need sudo, run sudo -v && mo clean --dry-run for full preview\\n'
+                printf 'Dry run complete\\n'
+            else
+                printf '%s\\n' "$@" > "\(argvFile.path)"
+                printf invoked > "\(marker.path)"
+                printf 'System-level cleanup skipped, requires sudo\\n'
+                printf '=====\\nCleanup complete\\n'
+                printf 'Removed: 1.2GB · 42 items\\n'
+                printf 'Free space: 234.12GB (+1.2GB)\\n'
+                printf '=====\\n'
+            fi
+            """)
+        let history = HistoryModel(path: fixture.directory
+            .appendingPathComponent("history.sqlite3").path)
+        let model = CleanModel(history: history)
+        let englishTable = L10n.table(language: "en", resourcePath: resourcePath)
+        let english = L10n(languageIdentifier: "en", table: englishTable)
+        model.setLocalization(english)
+        await model.load(executableOverride: script, homeOverride: home.path)
+        try require(model.scanState == .ready, "scan state: \(model.scanState)")
+        try require(model.preview?.systemPreviewIncluded == false,
+                    "the stub reported «need sudo»")
+        try require(model.previewToken != nil, "the fresh preview token is held")
+        try require(!FileManager.default.fileExists(atPath: marker.path),
+                    "the preview is a dry run; the stub apply did not run")
+
+        // Open the gate with the documented env token: the stub sits on a
+        // non-Homebrew path, so the second token is not needed.
+        setenv("MOLE_GUI_CLEAN_APPLY", "1", 1)
+        defer { unsetenv("MOLE_GUI_CLEAN_APPLY") }
+        try require(cleanApplyAvailable(), "the gate opens with the token")
+        try require(model.applyAvailable, "the model mirrors the open gate")
+
+        let controller = model.controller
+        controller.requestConfirmation()
+        controller.applyConfirmed()
         let report = try await wait(upTo: deadline(10)) { () -> OperationReport? in
-            switch model.controller.phase {
-            case .completed(let report), .cancelled(let report):
-                return report
-            case .failedAfterChanges(let report, _):
+            switch controller.phase {
+            case .completed(let report), .cancelled(let report),
+                 .failedAfterChanges(let report, _):
                 return report
             default:
                 return nil
             }
         }
-        try require(report.applied.count == 2,
-                    "the two existing files move: \(report.applied)")
-        try require(report.skipped.count == 2,
-                    "the missing file and the symlink skip: \(report.skipped)")
-        try require(report.failures.isEmpty, "no filesystem failures: \(report.failures)")
-        try require(report.applied.contains(fileA.lastPathComponent))
-        try require(report.applied.contains(fileB.lastPathComponent))
+        guard case .completed = controller.phase else {
+            throw CheckFailure(description:
+                "a complete report completes the run: \(controller.phase)")
+        }
+        try require(report.applied == ["Removed: 1.2GB · 42 items"],
+                    "applied: \(report.applied)")
+        try require(report.skipped == ["System-level cleanup skipped, requires sudo"],
+                    "the scope skip: \(report.skipped)")
+        try require(report.failures.isEmpty, "failures: \(report.failures)")
 
-        // The apply loop really runs off the main actor: the probe records it
-        // once per process (review item 13).
-        try require(CleanModel.applyLoopRanOffMain == true,
-                    "runApply must execute off the main actor")
+        // The stub — not the real Mole — ran, and the apply passes no
+        // --dry-run.
+        try require(FileManager.default.fileExists(atPath: marker.path),
+                    "the stub ran")
+        try require(try String(contentsOf: argvFile, encoding: .utf8) == "clean\n",
+                    "the apply argv carries no --dry-run")
 
-        // The moved files are gone from their location...
-        try require(!FileManager.default.fileExists(atPath: fileA.path))
-        try require(!FileManager.default.fileExists(atPath: fileB.path))
-        // ...and the skip reasons identify the items in the localized text.
-        let english = L10n.table(language: "en", resourcePath: resourcePath)
-        let symlinkReason = try require(english["clean.skip.symlink"], "the EN table covers this key")
-        let missingReason = try require(english["clean.skip.missing"], "the EN table covers this key")
-        try require(report.skipped.contains { $0.contains("mole-clean-link-\(unique)")
-            && $0.contains(symlinkReason) }, "the symlink skip carries its reason")
-        try require(report.skipped.contains { $0.contains("mole-clean-gone-\(unique)")
-            && $0.contains(missingReason) }, "the missing skip carries its reason")
+        // The preview token is spent: the Apply button goes stale until a
+        // fresh preview.
+        try require(model.previewToken == nil, "the token was spent")
+        let staleNote = try require(englishTable["clean.apply.stalePreview"],
+                                    "the EN table covers the key")
+        try require(model.applyGateNote(english) == staleNote,
+                    "the spent token disables the Apply button with the stale note")
 
-        // The run is recorded as applied with the real counts.
+        // The run is recorded with the CLI's own numbers and facts.
         let record = try await wait(upTo: deadline(5)) {
             history.refresh()
             return history.records.first { $0.status == "applied" }
         }
-        try require(record.appliedCount == 2, "recorded applied count")
-        try require(record.skippedCount == 2, "recorded skipped count")
-        try require(record.failedCount == 0)
-        try require(record.itemCount == 4, "recorded item count")
+        try require(record.section == "clean", "recorded section: \(record.section)")
+        try require(record.itemCount == 42, "the CLI's item count: \(record.itemCount)")
+        try require(record.totalBytes == 1_200_000_000,
+                    "the removed bytes: \(record.totalBytes)")
+        try require(record.appliedCount == 1 && record.skippedCount == 1
+                        && record.failedCount == 0,
+                    "recorded counts: \(record.appliedCount)/\(record.skippedCount)/\(record.failedCount)")
+        let details = Set(record.details)
+        try require(details.contains("status: complete"),
+                    "the status travels: \(record.details)")
+        try require(details.contains("admin: false"),
+                    "the scope travels: \(record.details)")
+        try require(details.contains("exit: 0"),
+                    "the exit code travels: \(record.details)")
+        try require(details.contains("summary: Free space: 234.12GB (+1.2GB)"),
+                    "the free-space summary travels: \(record.details)")
+        try require(details.contains("applied: Removed: 1.2GB · 42 items"),
+                    "the report travels: \(record.details)")
+        try require(details.contains("skipped: System-level cleanup skipped, requires sudo"),
+                    "the scope skip travels: \(record.details)")
+    }
 
-        // Remove only this check's own items from the Trash.
-        let trash = FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent(".Trash")
-        try? FileManager.default.removeItem(at: trash.appendingPathComponent(fileA.lastPathComponent))
-        try? FileManager.default.removeItem(at: trash.appendingPathComponent(fileB.lastPathComponent))
+    /// A cancelled run: the CLI reports «Cleanup cancelled» (its own ESC or
+    /// the GUI's cancellation) — the run records as cancelled with whatever
+    /// the CLI already removed, the report carries the scope skip, and the
+    /// history keeps the CLI's numbers.
+    @MainActor
+    private static func checkApplyCancelledStub(resourcePath: String) async throws {
+        let fixture = try Fixture(name: "apply-cancelled")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let caches = home.appendingPathComponent("Library/Caches/example").path
+        let marker = fixture.directory.appendingPathComponent("marker")
+        let script = try fixture.script(named: "mo-cancelled", body: """
+            if [ "$1" = "clean" ] && [ "$2" = "--dry-run" ]; then
+                mkdir -p "$HOME/.config/mole"
+                cat > "$HOME/.config/mole/clean-list.txt" <<'MOLE_LIST'
+            === C ===
+            \(caches)  # 4KB
+            MOLE_LIST
+                printf 'Dry run complete\\n'
+            else
+                printf invoked > "\(marker.path)"
+                printf 'System-level cleanup skipped, requires sudo\\n'
+                printf 'Removed: 4KB · 2 items\\n'
+                printf '=====\\nCleanup cancelled\\n=====\\n'
+            fi
+            """)
+        let history = HistoryModel(path: fixture.directory
+            .appendingPathComponent("history.sqlite3").path)
+        let model = CleanModel(history: history)
+        model.setLocalization(L10n(languageIdentifier: "en", table: [:]))
+        await model.load(executableOverride: script, homeOverride: home.path)
+        try require(model.scanState == .ready, "scan state: \(model.scanState)")
+
+        setenv("MOLE_GUI_CLEAN_APPLY", "1", 1)
+        defer { unsetenv("MOLE_GUI_CLEAN_APPLY") }
+
+        let controller = model.controller
+        controller.requestConfirmation()
+        controller.applyConfirmed()
+        let report = try await wait(upTo: deadline(10)) { () -> OperationReport? in
+            if case .cancelled(let report) = controller.phase { return report }
+            return nil
+        }
+        try require(report.cancelled, "the report is cancelled")
+        try require(report.applied == ["Removed: 4KB · 2 items"],
+                    "what the CLI removed stays in the report: \(report.applied)")
+        try require(report.skipped == ["System-level cleanup skipped, requires sudo"],
+                    "the scope skip: \(report.skipped)")
+        try require(FileManager.default.fileExists(atPath: marker.path),
+                    "the stub ran")
+
+        let record = try await wait(upTo: deadline(5)) {
+            history.refresh()
+            return history.records.first { $0.status == "cancelled" }
+        }
+        try require(record.section == "clean", "recorded section: \(record.section)")
+        try require(record.itemCount == 2, "the CLI's item count: \(record.itemCount)")
+        try require(record.totalBytes == 4_000, "the removed bytes: \(record.totalBytes)")
+        try require(record.appliedCount == 1 && record.skippedCount == 1
+                        && record.failedCount == 0,
+                    "recorded counts: \(record.appliedCount)/\(record.skippedCount)/\(record.failedCount)")
+        let details = Set(record.details)
+        try require(details.contains("status: cancelled"),
+                    "the status travels: \(record.details)")
+        try require(details.contains("exit: 0"),
+                    "the exit code travels: \(record.details)")
+    }
+
+    /// A stale target list blocks the apply end to end even with the gate
+    /// open: the scanner issued no token for it, the model's gate note
+    /// explains the refusal, the confirmed apply fails with the localized
+    /// stale-list reason and the stub never runs (its marker stays absent).
+    @MainActor
+    private static func checkApplyStaleListGate(resourcePath: String) async throws {
+        let fixture = try Fixture(name: "apply-stale-list")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let marker = fixture.directory.appendingPathComponent("marker")
+        // The dry run never produces the list: the preview is stale.
+        let script = try fixture.script(named: "mo-stale-list", body: """
+            if [ "$1" = "clean" ] && [ "$2" = "--dry-run" ]; then
+                printf 'Dry run complete\\n'
+            else
+                printf invoked > "\(marker.path)"
+                printf '=====\\nCleanup complete\\n=====\\n'
+            fi
+            """)
+        let history = HistoryModel(path: fixture.directory
+            .appendingPathComponent("history.sqlite3").path)
+        let model = CleanModel(history: history)
+        let englishTable = L10n.table(language: "en", resourcePath: resourcePath)
+        let english = L10n(languageIdentifier: "en", table: englishTable)
+        model.setLocalization(english)
+        await model.load(executableOverride: script, homeOverride: home.path)
+        try require(model.scanState == .ready, "scan state: \(model.scanState)")
+        try require(model.preview?.listFresh == false, "the list is stale")
+        try require(model.previewToken == nil, "a stale scan carries no token")
+
+        // The gate is open, but the stale list is what stands in the way.
+        setenv("MOLE_GUI_CLEAN_APPLY", "1", 1)
+        defer { unsetenv("MOLE_GUI_CLEAN_APPLY") }
+        let staleNote = try require(englishTable["clean.apply.staleList"],
+                                    "the EN table covers the key")
+        try require(model.applyGateNote(english) == staleNote,
+                    "the stale-list note explains the disabled button")
+
+        let controller = model.controller
+        controller.requestConfirmation()
+        controller.applyConfirmed()
+        let message = try await wait(upTo: deadline(10)) { () -> String? in
+            if case .failed(let message) = controller.phase { return message }
+            return nil
+        }
+        try require(message == staleNote,
+                    "the refusal is the localized stale-list reason: \(message)")
+        try require(!FileManager.default.fileExists(atPath: marker.path),
+                    "the stale list never spawns the CLI")
+
+        // The refusal records as a failed run with zeroes and the reason.
+        let record = try await wait(upTo: deadline(5)) {
+            history.refresh()
+            return history.records.first { $0.status == "failed" }
+        }
+        try require(record.section == "clean")
+        try require(record.itemCount == 0 && record.totalBytes == 0,
+                    "a stale-list run records zeroes")
+        try require(record.message == staleNote,
+                    "the record carries the refusal: \(String(describing: record.message))")
+    }
+
+    /// An interrupted run: the CLI reports «Cleanup interrupted» (a signal
+    /// ended it) — the run records as partial with the CLI's own numbers,
+    /// the report keeps what was already removed, and the phase message is
+    /// the localized interruption notice.
+    @MainActor
+    private static func checkApplyInterruptedStub(resourcePath: String) async throws {
+        let fixture = try Fixture(name: "apply-interrupted")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let caches = home.appendingPathComponent("Library/Caches/example").path
+        let marker = fixture.directory.appendingPathComponent("marker")
+        let script = try fixture.script(named: "mo-interrupted", body: """
+            if [ "$1" = "clean" ] && [ "$2" = "--dry-run" ]; then
+                mkdir -p "$HOME/.config/mole"
+                cat > "$HOME/.config/mole/clean-list.txt" <<'MOLE_LIST'
+            === C ===
+            \(caches)  # 4KB
+            MOLE_LIST
+                printf 'Dry run complete\\n'
+            else
+                printf invoked > "\(marker.path)"
+                printf 'System-level cleanup skipped, requires sudo\\n'
+                printf 'Removed: 4KB · 2 items\\n'
+                printf '=====\\nCleanup interrupted\\n=====\\n'
+            fi
+            """)
+        let history = HistoryModel(path: fixture.directory
+            .appendingPathComponent("history.sqlite3").path)
+        let model = CleanModel(history: history)
+        let englishTable = L10n.table(language: "en", resourcePath: resourcePath)
+        let english = L10n(languageIdentifier: "en", table: englishTable)
+        model.setLocalization(english)
+        await model.load(executableOverride: script, homeOverride: home.path)
+        try require(model.scanState == .ready, "scan state: \(model.scanState)")
+
+        setenv("MOLE_GUI_CLEAN_APPLY", "1", 1)
+        defer { unsetenv("MOLE_GUI_CLEAN_APPLY") }
+
+        let controller = model.controller
+        controller.requestConfirmation()
+        controller.applyConfirmed()
+        let report = try await wait(upTo: deadline(10)) { () -> OperationReport? in
+            if case .failedAfterChanges(let report, _) = controller.phase { return report }
+            return nil
+        }
+        try require(report.applied == ["Removed: 4KB · 2 items"],
+                    "what the CLI removed stays in the report: \(report.applied)")
+        try require(report.skipped == ["System-level cleanup skipped, requires sudo"],
+                    "the scope skip: \(report.skipped)")
+        try require(FileManager.default.fileExists(atPath: marker.path),
+                    "the stub ran")
+
+        // The phase message is the localized interruption notice.
+        guard case .failedAfterChanges(_, let message) = controller.phase else {
+            throw CheckFailure(description: "the interrupted run failed after changes")
+        }
+        let interruption = try require(englishTable["clean.apply.interrupted"],
+                                       "the EN table covers the key")
+        try require(message == interruption,
+                    "the message is the interruption notice: \(message)")
+
+        // The history keeps the CLI's numbers as a partial run.
+        let record = try await wait(upTo: deadline(5)) {
+            history.refresh()
+            return history.records.first { $0.status == "partial" }
+        }
+        try require(record.section == "clean", "recorded section: \(record.section)")
+        try require(record.itemCount == 2, "the CLI's item count: \(record.itemCount)")
+        try require(record.totalBytes == 4_000, "the removed bytes: \(record.totalBytes)")
+        try require(record.appliedCount == 1 && record.skippedCount == 1
+                        && record.failedCount == 0,
+                    "recorded counts: \(record.appliedCount)/\(record.skippedCount)/\(record.failedCount)")
+        let details = Set(record.details)
+        try require(details.contains("status: interrupted"),
+                    "the status travels: \(record.details)")
+        try require(details.contains("applied: Removed: 4KB · 2 items"),
+                    "the report travels: \(record.details)")
+    }
+
+    /// A failed run: the CLI exits 1 with its own stderr — the run records
+    /// as failed with zeroes (nothing was removed), and the report and the
+    /// phase message carry the CLI's stderr, not the bare exit code.
+    @MainActor
+    private static func checkApplyFailedStub(resourcePath: String) async throws {
+        let fixture = try Fixture(name: "apply-failed")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let caches = home.appendingPathComponent("Library/Caches/example").path
+        let marker = fixture.directory.appendingPathComponent("marker")
+        let script = try fixture.script(named: "mo-failed", body: """
+            if [ "$1" = "clean" ] && [ "$2" = "--dry-run" ]; then
+                mkdir -p "$HOME/.config/mole"
+                cat > "$HOME/.config/mole/clean-list.txt" <<'MOLE_LIST'
+            === C ===
+            \(caches)  # 4KB
+            MOLE_LIST
+                printf 'Dry run complete\\n'
+            else
+                printf invoked > "\(marker.path)"
+                printf 'mo: clean failed badly\\n' >&2
+                exit 1
+            fi
+            """)
+        let history = HistoryModel(path: fixture.directory
+            .appendingPathComponent("history.sqlite3").path)
+        let model = CleanModel(history: history)
+        model.setLocalization(L10n(languageIdentifier: "en", table: [:]))
+        await model.load(executableOverride: script, homeOverride: home.path)
+        try require(model.scanState == .ready, "scan state: \(model.scanState)")
+
+        setenv("MOLE_GUI_CLEAN_APPLY", "1", 1)
+        defer { unsetenv("MOLE_GUI_CLEAN_APPLY") }
+
+        let controller = model.controller
+        controller.requestConfirmation()
+        controller.applyConfirmed()
+        let message = try await wait(upTo: deadline(10)) { () -> String? in
+            switch controller.phase {
+            case .failed(let message), .failedAfterChanges(_, let message):
+                return message
+            default:
+                return nil
+            }
+        }
+        try require(message == "mo: clean failed badly",
+                    "the message carries the CLI's stderr: \(String(describing: message))")
+        try require(FileManager.default.fileExists(atPath: marker.path),
+                    "the stub ran")
+
+        // The recorded failure keeps a report with the failure entry.
+        guard case .failedAfterChanges(let report, _) = controller.phase else {
+            throw CheckFailure(description:
+                "the recorded failure keeps a report: \(controller.phase)")
+        }
+        try require(report.failures["mo clean"] == "mo: clean failed badly",
+                    "the report carries the stderr: \(report.failures)")
+
+        // The history: failed, zeroes (nothing removed), the stderr as the
+        // message, the CLI's facts in the details.
+        let record = try await wait(upTo: deadline(5)) {
+            history.refresh()
+            return history.records.first { $0.status == "failed" }
+        }
+        try require(record.section == "clean", "recorded section: \(record.section)")
+        try require(record.itemCount == 0 && record.totalBytes == 0,
+                    "a failed run records zeroes")
+        try require(record.message == "mo: clean failed badly",
+                    "the record carries the stderr: \(String(describing: record.message))")
+        let details = Set(record.details)
+        try require(details.contains("status: failed"),
+                    "the status travels: \(record.details)")
+        try require(details.contains("exit: 1"),
+                    "the exit code travels: \(record.details)")
+        try require(details.contains("failed: mo clean: mo: clean failed badly"),
+                    "the failure travels: \(record.details)")
+    }
+
+    /// The apply's scope wiring: the privileged (pty sudo) session exactly
+    /// when the preview included the system section — a pure decision on
+    /// both values and on the missing preview.
+    private static func checkApplyScopeSelection() throws {
+        func preview(included: Bool) -> CleanPreviewData {
+            CleanPreviewData(categories: [], totalBytes: 0, itemCount: 0,
+                             listFresh: true, summary: nil, stdoutText: "",
+                             whitelist: [], previewToken: "t",
+                             systemPreviewIncluded: included)
+        }
+        try require(CleanModel.applyRunsAdmin(for: preview(included: true)),
+                    "the system preview applies at the admin scope")
+        try require(!CleanModel.applyRunsAdmin(for: preview(included: false)),
+                    "the ordinary preview applies at the user scope")
+        try require(!CleanModel.applyRunsAdmin(for: nil),
+                    "a missing preview applies at the user scope")
+    }
+
+    /// Exiting the app mid-apply: the termination record — the same call the
+    /// `willTerminate` observer makes synchronously before the cancellation
+    /// kills the CLI — lands the partial run in the history with the
+    /// confirmed preview counts instead of a silent hole. A run that never
+    /// reached the CLI records nothing.
+    @MainActor
+    private static func checkApplyTerminationRecord(resourcePath: String) async throws {
+        let fixture = try Fixture(name: "apply-terminate")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let caches = home.appendingPathComponent("Library/Caches/example").path
+        let marker = fixture.directory.appendingPathComponent("marker")
+        // The stub apply starts (the marker proves it) and then sleeps: the
+        // run is still in flight when the termination record happens.
+        let script = try fixture.script(named: "mo-terminate", body: """
+            if [ "$1" = "clean" ] && [ "$2" = "--dry-run" ]; then
+                mkdir -p "$HOME/.config/mole"
+                cat > "$HOME/.config/mole/clean-list.txt" <<'MOLE_LIST'
+            === C ===
+            \(caches)  # 4KB
+            MOLE_LIST
+                printf 'Dry run complete\\n'
+            else
+                printf invoked > "\(marker.path)"
+                /bin/sleep 20
+            fi
+            """)
+        let history = HistoryModel(path: fixture.directory
+            .appendingPathComponent("history.sqlite3").path)
+        let model = CleanModel(history: history)
+        let englishTable = L10n.table(language: "en", resourcePath: resourcePath)
+        let english = L10n(languageIdentifier: "en", table: englishTable)
+        model.setLocalization(english)
+        await model.load(executableOverride: script, homeOverride: home.path)
+        try require(model.scanState == .ready, "scan state: \(model.scanState)")
+
+        setenv("MOLE_GUI_CLEAN_APPLY", "1", 1)
+        defer { unsetenv("MOLE_GUI_CLEAN_APPLY") }
+
+        let controller = model.controller
+        controller.requestConfirmation()
+        controller.applyConfirmed()
+        // The CLI really started, so the termination record applies.
+        _ = try await wait(upTo: deadline(10)) {
+            FileManager.default.fileExists(atPath: marker.path) ? true : nil
+        }
+        model.recordTerminatedApply()
+        history.refresh()
+        let record = try require(history.records.first { $0.status == "cancelled" },
+                                 "the terminated run is recorded")
+        try require(record.section == "clean")
+        try require(record.itemCount == 1 && record.totalBytes == 4_000,
+                    "the confirmed preview counts: \(record.itemCount)/\(record.totalBytes)")
+        let interruption = try require(englishTable["clean.apply.interrupted"],
+                                       "the EN table covers the key")
+        try require(record.message == interruption,
+                    "the record carries the interruption: \(String(describing: record.message))")
+        let details = Set(record.details)
+        try require(details.contains("status: interrupted"),
+                    "the status travels: \(record.details)")
+
+        // A model whose CLI never started records nothing.
+        let idle = CleanModel(history: history)
+        idle.setLocalization(english)
+        await idle.load(executableOverride: script, homeOverride: home.path)
+        idle.recordTerminatedApply()
+        history.refresh()
+        try require(history.records.filter { $0.status == "cancelled" }.count == 1,
+                    "a run that never started records nothing")
+        controller.cancel()
     }
 
     // MARK: History
@@ -931,14 +1646,20 @@ struct CleanCheck {
         let required = [
             "clean.heading", "clean.idle", "clean.rescan", "clean.cancelled",
             "clean.previewAgain", "clean.previewSummary", "clean.staleList",
-            "clean.empty", "clean.inTrash", "clean.protect", "clean.unprotect",
-            "clean.exclusions", "clean.exclusionsEmpty", "clean.builtinPattern",
-            "clean.cliOutput", "clean.confirmNote", "clean.apply.failed",
+            "clean.empty", "clean.scopeAdmin", "clean.scopeUser",
+            "clean.systemPreviewButton", "clean.systemPreviewNote",
+            "clean.protect", "clean.unprotect",
+            "clean.exclusions", "clean.exclusionsEmpty",
+            "clean.exclusionsPlaceholder", "clean.exclusionsBrowse",
+            "clean.exclusionsAdd", "clean.exclusionsInvalid",
+            "clean.exclusionsDuplicate", "clean.builtinPattern",
+            "clean.cliOutput", "clean.confirmNote",
+            "clean.apply.gateNote", "clean.apply.disabled",
+            "clean.apply.stalePreview", "clean.apply.staleList",
+            "clean.apply.interrupted", "clean.apply.incomplete",
+            "clean.apply.exitOnly",
             "clean.error.unavailable", "clean.error.timedOut", "clean.error.failed",
             "clean.error.launch", "clean.error.generic",
-            "clean.skip.relativePath", "clean.skip.missing", "clean.skip.symlink",
-            "clean.skip.protected", "clean.skip.trash", "clean.skip.changed",
-            "clean.skip.whitelisted",
             "history.local", "history.refresh", "history.clearLocal",
             "history.clearConfirm", "history.record.summary", "history.record.size",
             "history.details", "history.section.clean", "history.status.preview",
@@ -955,7 +1676,8 @@ struct CleanCheck {
         // The keys the interface formats really take arguments.
         for key in ["clean.previewSummary", "history.record.summary",
                     "history.mole.counts", "clean.error.failed", "clean.error.launch",
-                    "clean.apply.failed", "history.storeError", "history.moleError",
+                    "clean.apply.exitOnly", "clean.exclusionsInvalid",
+                    "history.storeError", "history.moleError",
                     "history.record.size"] {
             try require((english[key] ?? "").contains("%"), "\(key) takes arguments in EN")
             try require((russian[key] ?? "").contains("%"), "\(key) takes arguments in RU")
