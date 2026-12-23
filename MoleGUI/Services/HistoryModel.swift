@@ -256,7 +256,7 @@ final class HistoryModel: ObservableObject {
                 return .storage(detail: detail)
             case .RelativePath, .Launch, .Cancelled, .TimedOut,
                  .Failed, .MissingVersion, .Parse,
-                 .ApplyDisabled, .StalePreview:
+                 .ApplyDisabled, .StalePreview, .ExclusionNotInPreview:
                 return .storage(detail: String(describing: error))
             }
         }

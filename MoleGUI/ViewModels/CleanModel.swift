@@ -12,6 +12,20 @@ enum CleanScanState: Equatable {
     case failed
 }
 
+/// The state of one preview row: whether this run removes the item, the
+/// row's checkbox excluded it from this run only, or the whitelist protects
+/// it. The totals recompute from these statuses alone — a selection or a
+/// protection change never rescans.
+enum CleanItemStatus: Equatable {
+    /// Counted: the run removes the item.
+    case included
+    /// The checkbox excluded the item from this run only — an apply
+    /// exclusion, not a permanent protection; the next preview forgets it.
+    case excludedThisRun
+    /// The whitelist protects the item: no run removes it.
+    case inWhitelist
+}
+
 /// Why a clean preview could not be produced. The interface localizes these;
 /// `detail` carries the CLI's own (ANSI-free) text when there is one.
 enum CleanFailure: Equatable {
@@ -62,6 +76,14 @@ private struct CleanScanStale: Error {}
 /// when the CLI returns. Cancelling a running apply kills the CLI child (the
 /// phase sink reaches the scanner box); what the CLI already removed stays
 /// removed, and the partial report comes back as the CLI's own data.
+///
+/// The run selection belongs to this model too: every preview row carries a
+/// checkbox (an exclusion of this run only, applied through the per-run
+/// whitelist block) and a shield (the permanent whitelist). The sizes and
+/// the counters recompute from those decisions alone — a selection or a
+/// protection change never rescans; only the explicit buttons do. The apply
+/// carries the unticked paths as its exclusions, the shielded ones already
+/// travel through the whitelist file.
 @MainActor
 final class CleanModel: ObservableObject {
     // MARK: Published state
@@ -74,6 +96,11 @@ final class CleanModel: ObservableObject {
     /// built-in special tokens (`FINDER_METADATA` and the like) are shown but
     /// not editable.
     @Published private(set) var whitelist: [String] = []
+    /// The unticked preview items of the current run: the apply excludes
+    /// them (through the per-run whitelist block) and the next preview
+    /// forgets them. A protection change never adds to this set — the
+    /// shield protects through the whitelist file itself.
+    @Published private(set) var deselectedPaths: Set<String> = []
     /// The fresh preview token the last successful scan issued. The apply
     /// handler passes it to the scanner that issued it — the scanner verifies
     /// and spends it — and apply is forbidden without one: a stale or spent
@@ -97,11 +124,11 @@ final class CleanModel: ObservableObject {
     private var generation = 0
     private var lastPhase: OperationPhase?
     private var reloadAfterApply = false
-    /// Set before a programmatic `controller.load()` (a protection change or
-    /// the post-report reload): that reload mirrors an action the user
-    /// already made, so it must not add another preview row. The next
-    /// `.previewReady` consumes it; any failure phase drops it so it cannot
-    /// eat the following explicit preview.
+    /// Set before a programmatic `controller.load()` (the post-report
+    /// reload): that reload mirrors an action the user already made, so it
+    /// must not add another preview row. The next `.previewReady` consumes
+    /// it; any failure phase drops it so it cannot eat the following
+    /// explicit preview.
     private var suppressNextPreviewRecord = false
     /// The confirmed snapshot's counts, captured when an apply starts: the
     /// live preview may be replaced between the confirmation and the record,
@@ -362,6 +389,9 @@ final class CleanModel: ObservableObject {
         // keeps nil and the gate note explains the stale list.
         previewToken = data.previewToken.isEmpty ? nil : data.previewToken
         whitelist = data.whitelist
+        // A fresh preview is a fresh run: the previous selection does not
+        // carry over — the new list may not even contain those paths.
+        deselectedPaths = []
         scanState = .ready
         return Self.flatOperationPreview(of: data, heading: localization.string("clean.heading"))
     }
@@ -380,7 +410,7 @@ final class CleanModel: ObservableObject {
     /// scope, and the CLI call — with its cancellation wiring — stays off it,
     /// so the Cancel button keeps working.
     nonisolated private func runApply(_ context: OperationApplyContext) async throws {
-        let (l10n, executable, home, token, scanner, listFresh, withAdmin)
+        let (l10n, executable, home, token, scanner, listFresh, withAdmin, exclusions)
             = await MainActor.run {
                 self.applyStartedAt = Date()
                 self.confirmedApplyCounts = (UInt32(clamping: context.preview.items.count),
@@ -392,7 +422,12 @@ final class CleanModel: ObservableObject {
                         self.previewToken,
                         self.scannerBox.current,
                         self.preview?.listFresh,
-                        Self.applyRunsAdmin(for: self.preview))
+                        Self.applyRunsAdmin(for: self.preview),
+                        // The unticked items this run must leave alone. The
+                        // shielded ones are already in the whitelist file —
+                        // the CLI protects them there — so they never
+                        // duplicate into the exclusions.
+                        self.applyExclusions)
             }
         guard let executable else {
             throw LocalizedMessage(text: l10n.string("clean.error.unavailable"))
@@ -429,12 +464,21 @@ final class CleanModel: ObservableObject {
         let data: CleanApplyData
         do {
             data = try await scanner.apply(executable: executable, home: home,
-                                           withAdmin: withAdmin, previewToken: token)
+                                           withAdmin: withAdmin, previewToken: token,
+                                           exclusions: exclusions)
         } catch is CancellationError {
-            await MainActor.run { self.previewToken = nil }
+            // The run consumed the preview: the selection (like the token)
+            // belongs to it and resets with it.
+            await MainActor.run {
+                self.previewToken = nil
+                self.deselectedPaths = []
+            }
             throw CancellationError()
         } catch let error as MoleError {
-            await MainActor.run { self.previewToken = nil }
+            await MainActor.run {
+                self.previewToken = nil
+                self.deselectedPaths = []
+            }
             if case .Cancelled = error { throw CancellationError() }
             if Task.isCancelled || context.isCancelled { throw CancellationError() }
             // The scanner's own gate answers are localized refusals, not
@@ -448,15 +492,20 @@ final class CleanModel: ObservableObject {
             let mapped = Self.failure(for: error)
             throw LocalizedMessage(text: Self.failureText(mapped, l10n: l10n))
         } catch {
-            await MainActor.run { self.previewToken = nil }
+            await MainActor.run {
+                self.previewToken = nil
+                self.deselectedPaths = []
+            }
             guard !context.isCancelled else { throw CancellationError() }
             throw LocalizedMessage(text: l10n.string("clean.error.generic"))
         }
         // The CLI ran against this preview whatever it reported: the token is
-        // spent — a second apply needs a fresh preview — and the CLI's own
-        // facts travel with the history record.
+        // spent — a second apply needs a fresh preview — the selection of
+        // this run is over, and the CLI's own facts travel with the history
+        // record.
         await MainActor.run {
             self.previewToken = nil
+            self.deselectedPaths = []
             self.lastApplyData = data
         }
 
@@ -489,6 +538,98 @@ final class CleanModel: ObservableObject {
         }
     }
 
+    // MARK: The run selection (checkboxes and shield)
+
+    /// The state of one preview row: the whitelist protects it first (a
+    /// shielded path survives every run, whatever the checkbox says), then
+    /// the row's checkbox.
+    func itemStatus(of path: String) -> CleanItemStatus {
+        if isWhitelisted(path: path) { return .inWhitelist }
+        if deselectedPaths.contains(path) { return .excludedThisRun }
+        return .included
+    }
+
+    /// Whether the row's checkbox is off — the item is excluded from this
+    /// run only.
+    func isDeselected(path: String) -> Bool {
+        deselectedPaths.contains(path)
+    }
+
+    /// True when the path counts: this run removes it.
+    func isCounted(path: String) -> Bool {
+        itemStatus(of: path) == .included
+    }
+
+    /// Flip the row's checkbox. A local decision only: the totals and the
+    /// apply's exclusions recompute from the set, nothing rescans.
+    func toggle(path: String) {
+        if deselectedPaths.contains(path) {
+            deselectedPaths.remove(path)
+        } else {
+            deselectedPaths.insert(path)
+        }
+    }
+
+    /// Whether a whitelist pattern protects a path right now. The patterns
+    /// are expanded through the current home first (`~` and `$HOME` — the
+    /// expansion Mole's own loader performs, which the Rust matcher leaves
+    /// to the caller), then the Mole-parity matcher decides.
+    func isWhitelisted(path: String) -> Bool {
+        cleanWhitelistMatches(path: path,
+                              patterns: whitelist.map {
+                                  Self.expandWhitelistPattern($0, home: homePath)
+                              })
+    }
+
+    /// The paths the next apply excludes: the unticked items the whitelist
+    /// does not already protect. A shielded path is protected by the file
+    /// itself, so it never duplicates into the exclusions.
+    var applyExclusions: [String] {
+        deselectedPaths.filter { !isWhitelisted(path: $0) }.sorted()
+    }
+
+    /// The bytes the items this run removes add up to; unknown sizes add
+    /// nothing, exactly like the CLI's own summary.
+    var includedBytes: Int64 {
+        allPreviewItems.filter { isCounted(path: $0.path) }
+            .reduce(0) { $0 + ($1.sizeBytes ?? 0) }
+    }
+
+    /// The number of items this run removes.
+    var includedCount: Int {
+        allPreviewItems.filter { isCounted(path: $0.path) }.count
+    }
+
+    /// The bytes the excluded items (unticked or protected) add up to.
+    var excludedBytes: Int64 {
+        allPreviewItems.filter { !isCounted(path: $0.path) }
+            .reduce(0) { $0 + ($1.sizeBytes ?? 0) }
+    }
+
+    /// The number of excluded items — for the «excluded: …» line.
+    var excludedCount: Int {
+        allPreviewItems.filter { !isCounted(path: $0.path) }.count
+    }
+
+    private var allPreviewItems: [CleanItem] {
+        (preview?.categories ?? []).flatMap(\.items)
+    }
+
+    /// Expands a whitelist pattern the way Mole's own loader does before
+    /// matching — the expansion the Rust matcher deliberately leaves to the
+    /// caller: a leading `~` (any `~*` row) folds into the current home, and
+    /// every `$HOME` / `${HOME}` occurrence folds too (the loader replaces
+    /// all of them, mid-pattern included). Every other shape stays verbatim.
+    nonisolated static func expandWhitelistPattern(_ pattern: String, home: String) -> String {
+        var expanded = pattern
+        if expanded.hasPrefix("~") {
+            expanded = home + String(expanded.dropFirst())
+        }
+        expanded = expanded.replacingOccurrences(of: "$HOME", with: home)
+        expanded = expanded.replacingOccurrences(of: "${HOME}", with: home)
+        return expanded
+    }
+
     // MARK: Exclusions (whitelist)
 
     private var whitelistFile: String {
@@ -497,30 +638,26 @@ final class CleanModel: ObservableObject {
             .path
     }
 
-    /// Protect one path: append it to the whitelist file, reload the patterns
-    /// and re-run the preview so the interface reflects the new protection.
-    /// The reload is programmatic — it mirrors the protection the user just
-    /// made — so it does not record another preview.
+    /// Protect one path: append it to the whitelist file and mirror it. The
+    /// row turns protected and the totals recompute right away — a
+    /// protection change never rescans.
     func protect(path: String) {
         mutateWhitelist { try addWhitelist(file: whitelistFile, pattern: path) }
-        suppressNextPreviewRecord = true
-        Task { await controller.load() }
     }
 
-    /// Remove one user pattern from the whitelist file and reload as above.
+    /// Remove one user pattern from the whitelist file and mirror it, as
+    /// above: the rows it protected recompute their status locally.
     func unprotect(pattern: String) {
         mutateWhitelist { try removeWhitelist(file: whitelistFile, pattern: pattern) }
-        suppressNextPreviewRecord = true
-        Task { await controller.load() }
     }
 
     /// The editor's add flow — the typed field or the «Обзор…» panel: the
     /// strict validator checks the pattern (an absolute path inside the home
     /// becomes `~/…`; `/`, the home itself, `..`, relative and empty values
-    /// are refused), a duplicate is refused, the file is written through the
-    /// shared whitelist writer, and the preview re-runs so the interface
-    /// reflects the new protection. Returns the stored pattern, or nil when
-    /// the change was refused — `patternError` carries the localized reason.
+    /// are refused), a duplicate is refused, and the file is written through
+    /// the shared whitelist writer. The rows recompute locally — the editor
+    /// never rescans. Returns the stored pattern, or nil when the change was
+    /// refused — `patternError` carries the localized reason.
     @discardableResult
     func addPattern(_ raw: String) -> String? {
         patternError = nil
@@ -545,11 +682,8 @@ final class CleanModel: ObservableObject {
                                                [Self.patternErrorDetail(error)])
             return nil
         }
-        // The protection changed: the preview re-runs. The reload is
-        // programmatic — it mirrors the change the user just made — so it
-        // records no preview row.
-        suppressNextPreviewRecord = true
-        Task { await controller.load() }
+        // The protection changed: the rows recompute locally — the editor
+        // never rescans.
         return normalized
     }
 
@@ -959,7 +1093,7 @@ final class CleanModel: ObservableObject {
         case .InvalidPath(let detail):
             return .failed(detail: detail)
         case .RelativePath, .Cancelled, .MissingVersion, .Parse, .Storage,
-             .ApplyDisabled, .StalePreview:
+             .ApplyDisabled, .StalePreview, .ExclusionNotInPreview:
             return .generic
         }
     }

@@ -18,10 +18,21 @@ bindings="$build_dir/bindings"
 app="$build_dir/Mole GUI.app"
 library="$rust_dir/libmole_core.a"
 
+# The release gate for the real `mo clean` is a compile-time feature. It is
+# off in every normal build; `--apply-gate` compiles it in so the acceptance
+# run can unlock apply with the env tokens (PLAN.md 06.1, stage 10). The
+# tokens alone are not enough without this flag.
+cargo_features=bindgen
+if [[ "${1:-}" == "--apply-gate" ]]; then
+    cargo_features=bindgen,destructive-clean
+    echo "WARNING: destructive-clean compiled in; apply unlocks only with MOLE_GUI_CLEAN_APPLY (and MOLE_GUI_ALLOW_REAL_MOLE for Homebrew Mole)." >&2
+    shift
+fi
+
 # Homebrew Rust ships its std built for the same macOS 27.0 deployment target,
 # so the prebuilt standard library is linked without rebuilding it.
 cargo build --locked --manifest-path core/Cargo.toml \
-    --target-dir "$build_dir/cargo" --target "$rust_target" --features bindgen
+    --target-dir "$build_dir/cargo" --target "$rust_target" --features "$cargo_features"
 
 mkdir -p "$bindings" "$app/Contents/MacOS"
 (

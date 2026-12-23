@@ -65,12 +65,19 @@ struct CleanView: View {
 
     /// The confirmation warning: the CLI's own semantics — irreversible
     /// `rm -rf`, a possible `~/.Trash` emptying, no undo, the Mole whitelist
-    /// as the only path protection — plus the scope this preview runs at.
-    /// Applying rescans from scratch, which the note itself states.
+    /// as the only path protection — plus the scope this preview runs at and,
+    /// when the apply really carries exclusions, the note that the unticked
+    /// items leave this run only (through the temporary whitelist block).
+    /// The shielded items need no line of their own: the whitelist sentence
+    /// above already covers their permanent protection. Applying rescans
+    /// from scratch, which the note itself states.
     private var confirmNote: String {
         var lines = [l10n.string("clean.confirmNote")]
         if let preview = clean.preview {
             lines.append(scopeText(preview.systemPreviewIncluded))
+        }
+        if !clean.applyExclusions.isEmpty {
+            lines.append(l10n.string("clean.confirmExcluded"))
         }
         return lines.joined(separator: "\n")
     }
@@ -118,11 +125,14 @@ struct CleanView: View {
             }
             if let preview = clean.preview {
                 HStack(spacing: 8) {
-                    // `%2$d` takes an integer: a String under `%d` prints
-                    // garbage, so the count crosses as `Int`.
+                    // The totals are the local recount of the selection:
+                    // the unticked and the protected items leave them, and
+                    // no rescan follows. `%2$d` takes an integer: a String
+                    // under `%d` prints garbage, so the count crosses as
+                    // `Int`.
                     Text(l10n.string("clean.previewSummary",
-                                     [bytes(preview.totalBytes),
-                                      Int(preview.itemCount)]))
+                                     [bytes(clean.includedBytes),
+                                      clean.includedCount]))
                         .font(.callout)
                     if let summary = preview.summary {
                         Text(summary)
@@ -131,6 +141,20 @@ struct CleanView: View {
                             .textSelection(.enabled)
                     }
                     Spacer()
+                }
+                if clean.excludedCount > 0 {
+                    // What the selection took out of the totals — and the
+                    // reminder that no rescan is behind it.
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(l10n.string("clean.excludedSummary",
+                                         [bytes(clean.excludedBytes),
+                                          clean.excludedCount]))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                        Text(l10n.string("clean.excludedNoRescan"))
+                            .font(.caption2)
+                            .foregroundStyle(.tertiary)
+                    }
                 }
                 HStack(spacing: 8) {
                     // The scope indicator: whether the system section is in
@@ -237,7 +261,11 @@ struct CleanView: View {
                         Text(category.name)
                             .font(.subheadline.weight(.semibold))
                         Spacer()
-                        Text("\(category.items.count)")
+                        // The category subtotal is the local recount of the
+                        // selection: the unticked and the protected items
+                        // leave it, and no rescan follows.
+                        let counted = category.items.filter { clean.isCounted(path: $0.path) }
+                        Text("\(counted.count) · \(bytes(counted.reduce(0) { $0 + ($1.sizeBytes ?? 0) }))")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }
@@ -247,7 +275,20 @@ struct CleanView: View {
     }
 
     private func cleanItemRow(_ item: CleanItem) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
+        let status = clean.itemStatus(of: item.path)
+        return HStack(alignment: .firstTextBaseline, spacing: 8) {
+            // The checkbox excludes the item from this run only — the apply
+            // carries it as an exclusion; the next preview forgets it.
+            Toggle(isOn: Binding(
+                get: { !clean.isDeselected(path: item.path) },
+                set: { _ in clean.toggle(path: item.path) }
+            )) {
+                EmptyView()
+            }
+            .toggleStyle(.checkbox)
+            .labelsHidden()
+            .help(l10n.string("clean.checkboxHint"))
+            .accessibilityLabel(l10n.string("clean.checkboxHint"))
             VStack(alignment: .leading, spacing: 2) {
                 Text(CleanModel.displayName(of: item.path))
                 Text(item.path)
@@ -256,14 +297,30 @@ struct CleanView: View {
                     .textSelection(.enabled)
             }
             Spacer()
-            if !item.sizeLabel.isEmpty {
-                Text(item.sizeLabel)
+            if status != .included {
+                Text(status == .inWhitelist
+                     ? l10n.string("clean.statusProtected")
+                     : l10n.string("clean.statusExcluded"))
+                    .font(.caption2)
                     .foregroundStyle(.secondary)
             }
+            if !item.sizeLabel.isEmpty {
+                // An excluded item's size turns red and strikes through:
+                // the item left this run's totals.
+                Text(item.sizeLabel)
+                    .foregroundStyle(status == .included
+                        ? AnyShapeStyle(HierarchicalShapeStyle.secondary)
+                        : AnyShapeStyle(Color.red))
+                    .strikethrough(status != .included)
+            }
+            // The shield protects the path permanently: the whitelist file
+            // gains the pattern and the row leaves the totals right away —
+            // no dry run, no rescan.
             Button {
                 clean.protect(path: item.path)
             } label: {
-                Image(systemName: "shield")
+                Image(systemName: status == .inWhitelist
+                      ? "shield.lefthalf.filled" : "shield")
             }
             .buttonStyle(.borderless)
             .help(l10n.string("clean.protect"))
@@ -320,7 +377,7 @@ struct CleanView: View {
             }
             // The editor: a typed pattern or the system panel; both go
             // through the same validated flow, and every accepted change
-            // re-runs the preview.
+            // recomputes the rows locally — no rescan.
             HStack(spacing: 6) {
                 TextField(l10n.string("clean.exclusionsPlaceholder"),
                           text: $patternDraft.text)

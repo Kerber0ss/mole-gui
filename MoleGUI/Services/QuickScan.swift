@@ -87,7 +87,7 @@ final class QuickScanModel: ObservableObject {
         case .Launch(let detail):
             return .launch(detail)
         case .RelativePath, .Cancelled, .MissingVersion, .InvalidPath, .Parse, .Storage,
-             .ApplyDisabled, .StalePreview:
+             .ApplyDisabled, .StalePreview, .ExclusionNotInPreview:
             return .generic
         }
     }

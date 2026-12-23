@@ -708,7 +708,7 @@ final class OptimizeModel: ObservableObject {
         case .InvalidPath(let detail):
             return .failed(detail: detail)
         case .RelativePath, .Cancelled, .MissingVersion, .Parse, .Storage,
-             .ApplyDisabled, .StalePreview:
+             .ApplyDisabled, .StalePreview, .ExclusionNotInPreview:
             return .generic
         }
     }

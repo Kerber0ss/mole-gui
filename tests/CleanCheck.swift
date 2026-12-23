@@ -9,17 +9,21 @@ private struct CheckFailure: Error, CustomStringConvertible {
 /// stubbed `mo` scripts with an isolated home (fresh, stale and missing target
 /// lists, non-zero exit, cancellation reaping the child, preview tokens — a
 /// stale scan issues none), the clean model at full parity with `mo clean`
-/// (grouping, totals, the flat preview, protect/unprotect and the whitelist
-/// editor against a real whitelist file, a failed preview keeping the CLI's
+/// (grouping, totals, the flat preview, the run selection — unticked
+/// checkboxes recompute the totals and the apply's exclusions locally, the
+/// shield and the whitelist editor protect without rescanning, `~/` patterns
+/// protect absolute paths through the home expansion — and the whitelist
+/// editor itself against a real whitelist file, a failed preview keeping the CLI's
 /// own «permission denied» text localized in both languages, Cyrillic paths
 /// and the documented NFC/NFD non-normalization, the shared path rules, the
 /// apply gate, the stale-list and stale-preview refusals, the report mapping
 /// on `CleanApplyData` fixtures including the merged-stdout failure fallback,
 /// end-to-end applies on stubs with the gate token — complete, cancelled,
-/// interrupted, failed — the scope-selection wiring, the termination record),
-/// the local SQLite history, Mole's own history parse, the overlapping-load
-/// guards of the shared workflow, the integer format arguments of the summary
-/// templates and the localization tables.
+/// interrupted, failed — the apply's exclusions reaching the CLI through the
+/// per-run whitelist block, the scope-selection wiring, the termination
+/// record), the local SQLite history, Mole's own history parse, the
+/// overlapping-load guards of the shared workflow, the integer format
+/// arguments of the summary templates and the localization tables.
 ///
 /// Nothing here runs the real `mo` or sudo: the stub scripts in the check's
 /// temporary home carry the invocation markers, and the gate-closed checks
@@ -38,11 +42,14 @@ struct CleanCheck {
         let live = CommandLine.arguments.contains("--live")
         try await runAllChecks(resourcePath: resourcePath, live: live)
         print("Clean check passed: scanner stubs (fresh, stale, missing, exit, cancel, "
-            + "preview tokens), model grouping and flat preview, protect/unprotect, "
+            + "preview tokens), model grouping and flat preview, run selection "
+            + "(checkbox totals, shield and editor without a rescan, ~/ patterns), "
+            + "protect/unprotect, "
             + "whitelist editor, localized CLI failure text, unicode paths, "
             + "overlapping loads, shared path rules, apply gate, "
             + "stale-list and stale-preview refusals, report mapping, stub applies "
-            + "(complete, cancelled, interrupted, failed), scope selection, "
+            + "(complete, cancelled, interrupted, failed), apply exclusions through "
+            + "the whitelist block, scope selection, "
             + "termination record, history store, Mole history parse, format "
             + "arguments, localization"
             + "\(live ? ", live dry run" : "").")
@@ -71,6 +78,12 @@ struct CleanCheck {
         try await labeled("whitelist editor") {
             try await checkWhitelistEditor(resourcePath: resourcePath)
         }
+        try await labeled("checkbox totals") {
+            try await checkCheckboxTotals(resourcePath: resourcePath)
+        }
+        try await labeled("tilde pattern protection") {
+            try await checkTildePattern(resourcePath: resourcePath)
+        }
         try await labeled("overlapping loads") { try await checkOverlappingLoads() }
         try await labeled("shared path rules") { try checkSafetyRules() }
         // The gate-closed checks run before any check opens the gate with
@@ -83,6 +96,9 @@ struct CleanCheck {
         }
         try await labeled("apply runs the stub") {
             try await checkApplyStub(resourcePath: resourcePath)
+        }
+        try await labeled("apply carries the exclusions") {
+            try await checkApplyExclusions(resourcePath: resourcePath)
         }
         try await labeled("cancelled apply records cancelled") {
             try await checkApplyCancelledStub(resourcePath: resourcePath)
@@ -209,7 +225,8 @@ struct CleanCheck {
         // before the gate and the stub never runs.
         do {
             _ = try await scanner.apply(executable: script, home: home.path,
-                                        withAdmin: false, previewToken: "")
+                                        withAdmin: false, previewToken: "",
+                                        exclusions: [])
             throw CheckFailure(description: "Expected StalePreview for the stale scan")
         } catch MoleError.StalePreview {
             // Expected.
@@ -328,7 +345,8 @@ struct CleanCheck {
         for stale in ["", "  ", previewA.previewToken] {
             do {
                 _ = try await first.apply(executable: script, home: home.path,
-                                          withAdmin: false, previewToken: stale)
+                                          withAdmin: false, previewToken: stale,
+                                          exclusions: [])
                 throw CheckFailure(description:
                     "Expected StalePreview for \(stale.debugDescription)")
             } catch MoleError.StalePreview {
@@ -341,7 +359,8 @@ struct CleanCheck {
         let previewC = try await other.scan(executable: script, home: home.path)
         do {
             _ = try await first.apply(executable: script, home: home.path,
-                                      withAdmin: false, previewToken: previewC.previewToken)
+                                      withAdmin: false, previewToken: previewC.previewToken,
+                                      exclusions: [])
             throw CheckFailure(description: "Expected StalePreview for a foreign token")
         } catch MoleError.StalePreview {
             // Expected.
@@ -558,7 +577,8 @@ struct CleanCheck {
 
     /// protect/unprotect manage the real whitelist file: comments and special
     /// tokens survive, duplicates are refused, removal drops only the exact
-    /// line, and the model mirrors the file.
+    /// line, and the model mirrors the file. The rows recompute their status
+    /// and the totals locally — a protection change never rescans.
     @MainActor
     private static func checkModelWhitelist(resourcePath: String) async throws {
         let fixture = try Fixture(name: "model-whitelist")
@@ -597,9 +617,12 @@ struct CleanCheck {
                     "the explicit load records its preview")
         try require(model.whitelist == ["FINDER_METADATA"],
                     "the scan reports the file's patterns: \(model.whitelist)")
+        try require(model.includedBytes == 4_000 && model.includedCount == 1,
+                    "the full preview counts: \(model.includedBytes)/\(model.includedCount)")
 
         // Protect: the pattern lands in the file next to the comments and the
-        // special token; the model mirrors it.
+        // special token; the model mirrors it. The row turns protected and
+        // its bytes leave the totals — without a rescan.
         model.protect(path: target)
         try require(model.whitelist == ["FINDER_METADATA", target],
                     "after protect: \(model.whitelist)")
@@ -607,54 +630,54 @@ struct CleanCheck {
         try require(text.contains("# header") && text.contains("FINDER_METADATA"),
                     "comments and tokens survive: \(text)")
         try require(text.contains(target), "the pattern was appended")
-        // Space the programmatic reloads: each completes (and consumes the
-        // suppression flag) before the next is requested, the way separate
-        // user taps would.
-        try await Task.sleep(for: .milliseconds(250))
+        try require(model.itemStatus(of: target) == .inWhitelist,
+                    "the row turns protected: \(model.itemStatus(of: target))")
+        try require(model.includedBytes == 0 && model.includedCount == 0,
+                    "the protected item leaves the totals: \(model.includedBytes)")
+        try require(model.excludedCount == 1 && model.excludedBytes == 4_000,
+                    "the exclusion line carries it: \(model.excludedCount)")
 
         // A duplicate is refused.
         model.protect(path: target)
         try require(model.whitelist == ["FINDER_METADATA", target],
                     "protect must not duplicate: \(model.whitelist)")
-        try await Task.sleep(for: .milliseconds(250))
 
-        // Unprotect: only the exact line goes.
+        // Unprotect: only the exact line goes; the row counts again.
         model.unprotect(pattern: target)
         try require(model.whitelist == ["FINDER_METADATA"],
                     "after unprotect: \(model.whitelist)")
         text = try String(contentsOf: whitelistFile, encoding: .utf8)
         try require(text.contains("FINDER_METADATA") && !text.contains(target),
                     "the file keeps everything else: \(text)")
-        try await Task.sleep(for: .milliseconds(250))
+        try require(model.itemStatus(of: target) == .included
+                        && model.includedBytes == 4_000 && model.includedCount == 1,
+                    "the unprotected row counts again: \(model.includedBytes)")
 
         // Built-in tokens are shown, not edited; path patterns are editable.
         try require(!CleanModel.isUserPattern("FINDER_METADATA"))
         try require(CleanModel.isUserPattern("~/Library/Logs/old"))
         try require(CleanModel.isUserPattern("/Users/x/Library/Caches"))
 
-        // The programmatic reloads (protect, unprotect above) mirror the
-        // user's own action: they must not add another preview row. The
-        // explicit load recorded exactly one. The stub records every scan,
-        // so the wait below proves the last reload ran before the count is
-        // checked (plus a short grace for the phase sink).
+        // A protection change never rescans: the stub records every scan,
+        // and neither the protect/unprotect above nor this one adds a run —
+        // the explicit load's preview row stays the only one.
         let runsBefore = try runCount(of: runsFile)
         model.protect(path: target)
-        _ = try await wait(upTo: deadline(5)) {
-            ((try? runCount(of: runsFile)) ?? 0) >= runsBefore + 1 ? true : nil
-        }
-        try await Task.sleep(for: .milliseconds(250))
+        try await Task.sleep(for: .milliseconds(300))
+        try require(try runCount(of: runsFile) == runsBefore,
+                    "protect must not rescan: \(try runCount(of: runsFile))")
         history.refresh()
         let previewRows = history.records.filter { $0.status == "preview" }
         try require(previewRows.count == 1,
-                    "programmatic reloads do not record previews: \(previewRows.count)")
+                    "a protection change records no preview: \(previewRows.count)")
     }
 
     /// The editor's add flow — the typed field or the «Обзор…» panel: the
     /// strict validator checks the pattern (a path inside the home becomes
     /// `~/…`; `/`, the home itself, `..`, relative and empty values are
     /// refused), a duplicate is refused with a localized reason, the file is
-    /// written next to the comments and the special token, and every accepted
-    /// change re-runs the preview without recording another preview row.
+    /// written next to the comments and the special token, and an accepted
+    /// change never rescans — the rows recompute locally.
     @MainActor
     private static func checkWhitelistEditor(resourcePath: String) async throws {
         let fixture = try Fixture(name: "wl-editor")
@@ -725,15 +748,14 @@ struct CleanCheck {
         try require(text.contains("~/Library/Caches/example"),
                     "the short form was written: \(text)")
 
-        // The accepted change re-ran the preview (the stub records every
-        // scan) without adding a preview history row.
-        _ = try await wait(upTo: deadline(5)) {
-            ((try? runCount(of: runsFile)) ?? 0) >= 2 ? true : nil
-        }
-        try await Task.sleep(for: .milliseconds(250))
+        // The accepted change never rescans (the stub records every scan)
+        // and records no preview history row: the rows recompute locally.
+        try await Task.sleep(for: .milliseconds(300))
+        try require(try runCount(of: runsFile) == 1,
+                    "the editor must not rescan: \(try runCount(of: runsFile))")
         history.refresh()
         try require(history.records.filter { $0.status == "preview" }.count == 1,
-                    "the programmatic reload records no preview row")
+                    "the accepted change records no preview row")
 
         // A duplicate is refused with a localized reason — in both spellings
         // of the same pattern — and the file keeps exactly one line.
@@ -789,6 +811,144 @@ struct CleanCheck {
         try require(text.contains("~/Library/Mobile Documents*")
                         && text.contains("~/Library/Mobile documents*"),
                     "both glob spellings reach the file: \(text)")
+    }
+
+    /// The unticked checkbox: the item leaves this run's totals and lands in
+    /// the apply's exclusions, the exclusion line carries it, and ticking it
+    /// back restores the counts. A local decision only — the stub records no
+    /// new scan — and the next preview forgets the selection: it belongs to
+    /// one run, never saved.
+    @MainActor
+    private static func checkCheckboxTotals(resourcePath: String) async throws {
+        let fixture = try Fixture(name: "checkbox-totals")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let first = home.appendingPathComponent("Library/Caches/example").path
+        let second = home.appendingPathComponent("Library/Caches/other").path
+        let runsFile = fixture.directory.appendingPathComponent("runs.txt")
+        let script = try fixture.script(named: "mo-checkbox", body: """
+            [ "$1" = "clean" ] && [ "$2" = "--dry-run" ] || exit 2
+            echo run >> "\(runsFile.path)"
+            mkdir -p "$HOME/.config/mole"
+            cat > "$HOME/.config/mole/clean-list.txt" <<'MOLE_LIST'
+            === C ===
+            \(first)  # 127KB
+            \(second)  # 4KB
+            MOLE_LIST
+            printf 'ok\\n'
+            """)
+        let history = HistoryModel(path: fixture.directory
+            .appendingPathComponent("history.sqlite3").path)
+        let model = CleanModel(history: history)
+        model.setLocalization(L10n(languageIdentifier: "en", table: [:]))
+        await model.load(executableOverride: script, homeOverride: home.path)
+        try require(model.scanState == .ready, "scan state: \(model.scanState)")
+
+        try require(model.includedBytes == 131_000 && model.includedCount == 2,
+                    "the full preview counts: \(model.includedBytes)/\(model.includedCount)")
+        try require(model.excludedCount == 0 && model.excludedBytes == 0)
+        try require(model.itemStatus(of: first) == .included)
+
+        let runsBefore = try runCount(of: runsFile)
+        model.toggle(path: first)
+        // The row is excluded from this run only; the totals and the
+        // exclusions recompute locally — no rescan.
+        try require(model.itemStatus(of: first) == .excludedThisRun,
+                    "the row's status: \(model.itemStatus(of: first))")
+        try require(model.isDeselected(path: first))
+        try require(model.includedBytes == 4_000 && model.includedCount == 1,
+                    "the unticked item leaves the totals: \(model.includedBytes)")
+        try require(model.excludedBytes == 127_000 && model.excludedCount == 1,
+                    "the exclusion line carries it: \(model.excludedBytes)")
+        try require(model.applyExclusions == [first],
+                    "the apply excludes the unticked path: \(model.applyExclusions)")
+        try require(model.itemStatus(of: second) == .included,
+                    "the other row still counts")
+        // The category subtotal is the same local recount: the unticked item
+        // leaves the category's own count and bytes.
+        let category = try require(model.preview?.categories.first, "the category")
+        let counted = category.items.filter { model.isCounted(path: $0.path) }
+        try require(counted.count == 1
+                        && counted.reduce(0) { $0 + ($1.sizeBytes ?? 0) } == 4_000,
+                    "the category recount follows the checkbox: \(counted)")
+        try await Task.sleep(for: .milliseconds(300))
+        try require(try runCount(of: runsFile) == runsBefore,
+                    "the checkbox must not rescan: \(try runCount(of: runsFile))")
+
+        // Ticking it back restores the counts.
+        model.toggle(path: first)
+        try require(model.itemStatus(of: first) == .included)
+        try require(model.includedBytes == 131_000 && model.includedCount == 2)
+        try require(model.applyExclusions.isEmpty)
+
+        // The next preview forgets the selection: it belongs to one run.
+        model.toggle(path: first)
+        await model.load(executableOverride: script, homeOverride: home.path)
+        try require(model.deselectedPaths.isEmpty,
+                    "a fresh preview resets the selection: \(model.deselectedPaths)")
+        try require(model.includedBytes == 131_000 && model.includedCount == 2)
+    }
+
+    /// A `~/…` whitelist pattern protects the absolute preview path: the GUI
+    /// expands the pattern through the current home before the matcher —
+    /// Mole's own loader expands it, and the Rust matcher leaves the
+    /// expansion to the caller.
+    @MainActor
+    private static func checkTildePattern(resourcePath: String) async throws {
+        let fixture = try Fixture(name: "tilde-pattern")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let mole = home.appendingPathComponent(".config/mole", isDirectory: true)
+        try FileManager.default.createDirectory(at: mole, withIntermediateDirectories: true)
+        try "~/Library/Caches/example\n"
+            .write(to: mole.appendingPathComponent("whitelist"),
+                   atomically: true, encoding: .utf8)
+        let target = home.appendingPathComponent("Library/Caches/example").path
+        let script = try fixture.script(named: "mo-tilde", body: """
+            [ "$1" = "clean" ] && [ "$2" = "--dry-run" ] || exit 2
+            mkdir -p "$HOME/.config/mole"
+            cat > "$HOME/.config/mole/clean-list.txt" <<'MOLE_LIST'
+            === C ===
+            \(target)  # 4KB
+            MOLE_LIST
+            printf 'ok\\n'
+            """)
+        let history = HistoryModel(path: fixture.directory
+            .appendingPathComponent("history.sqlite3").path)
+        let model = CleanModel(history: history)
+        model.setLocalization(L10n(languageIdentifier: "en", table: [:]))
+        await model.load(executableOverride: script, homeOverride: home.path)
+
+        try require(model.whitelist == ["~/Library/Caches/example"],
+                    "the raw pattern is mirrored: \(model.whitelist)")
+        try require(model.isWhitelisted(path: target),
+                    "the ~/… pattern protects the absolute path")
+        try require(model.itemStatus(of: target) == .inWhitelist,
+                    "the row's status: \(model.itemStatus(of: target))")
+        try require(model.includedBytes == 0 && model.includedCount == 0
+                        && model.excludedCount == 1,
+                    "the protected item leaves the totals")
+
+        // The expansion itself: a leading ~ (any `~*` row) and every
+        // $HOME/${HOME} occurrence fold through the home, exactly like
+        // Mole's own loader; every other shape stays verbatim.
+        try require(CleanModel.expandWhitelistPattern("~/Library/Caches/x", home: "/Users/x")
+                        == "/Users/x/Library/Caches/x")
+        try require(CleanModel.expandWhitelistPattern("~", home: "/Users/x") == "/Users/x")
+        try require(CleanModel.expandWhitelistPattern("~foo/bar", home: "/Users/x")
+                        == "/Users/xfoo/bar",
+                    "the loader folds any leading ~")
+        try require(CleanModel.expandWhitelistPattern("$HOME/Library/Caches/x", home: "/Users/x")
+                        == "/Users/x/Library/Caches/x")
+        try require(CleanModel.expandWhitelistPattern("${HOME}/Library/x", home: "/Users/x")
+                        == "/Users/x/Library/x")
+        try require(CleanModel.expandWhitelistPattern("/x/$HOME/y", home: "/Users/x")
+                        == "/x//Users/x/y",
+                    "the loader replaces every $HOME occurrence, mid-pattern included")
+        try require(CleanModel.expandWhitelistPattern("/opt/x", home: "/Users/x") == "/opt/x")
+        try require(CleanModel.expandWhitelistPattern("$HOMEOTHER/x", home: "/Users/x")
+                        == "/Users/xOTHER/x",
+                    "the replacement is plain text, not word-bounded")
     }
 
     /// The number of lines the stub `mo` scripts appended to `runs.txt`.
@@ -1220,6 +1380,106 @@ struct CleanCheck {
                     "the report travels: \(record.details)")
         try require(details.contains("skipped: System-level cleanup skipped, requires sudo"),
                     "the scope skip travels: \(record.details)")
+    }
+
+    /// The apply carries the selection: the unticked path reaches the CLI
+    /// through the per-run whitelist block (the capture during the run
+    /// proves it), the shielded path is protected by the file itself and
+    /// never duplicates into the exclusions, and after the run the
+    /// selection is reset while the permanent protection stays.
+    @MainActor
+    private static func checkApplyExclusions(resourcePath: String) async throws {
+        let fixture = try Fixture(name: "apply-exclusions")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let mole = home.appendingPathComponent(".config/mole", isDirectory: true)
+        try FileManager.default.createDirectory(at: mole, withIntermediateDirectories: true)
+        let whitelistFile = mole.appendingPathComponent("whitelist")
+        let original = "# header\nFINDER_METADATA\n"
+        try original.write(to: whitelistFile, atomically: true, encoding: .utf8)
+        let unticked = home.appendingPathComponent("Library/Caches/example").path
+        let shielded = home.appendingPathComponent("Library/Caches/other").path
+        let marker = fixture.directory.appendingPathComponent("marker")
+        let capture = fixture.directory.appendingPathComponent("whitelist-during-apply")
+        let script = try fixture.script(named: "mo-exclusions", body: """
+            if [ "$1" = "clean" ] && [ "$2" = "--dry-run" ]; then
+                mkdir -p "$HOME/.config/mole"
+                cat > "$HOME/.config/mole/clean-list.txt" <<'MOLE_LIST'
+            === C ===
+            \(unticked)  # 4KB
+            \(shielded)  # 127KB
+            MOLE_LIST
+                printf 'Dry run complete\\n'
+            else
+                printf invoked > "\(marker.path)"
+                cp "$HOME/.config/mole/whitelist" "\(capture.path)" 2>/dev/null || true
+                printf '=====\\nCleanup complete\\n'
+                printf 'Removed: 131KB · 2 items\\n'
+                printf '=====\\n'
+            fi
+            """)
+        let history = HistoryModel(path: fixture.directory
+            .appendingPathComponent("history.sqlite3").path)
+        let model = CleanModel(history: history)
+        let englishTable = L10n.table(language: "en", resourcePath: resourcePath)
+        model.setLocalization(L10n(languageIdentifier: "en", table: englishTable))
+        await model.load(executableOverride: script, homeOverride: home.path)
+        try require(model.scanState == .ready, "scan state: \(model.scanState)")
+
+        // The selection: one item unticked, the other shielded.
+        model.toggle(path: unticked)
+        model.protect(path: shielded)
+        try require(model.applyExclusions == [unticked],
+                    "the shielded path never duplicates into the exclusions: "
+                        + "\(model.applyExclusions)")
+
+        setenv("MOLE_GUI_CLEAN_APPLY", "1", 1)
+        defer { unsetenv("MOLE_GUI_CLEAN_APPLY") }
+
+        let controller = model.controller
+        controller.requestConfirmation()
+        controller.applyConfirmed()
+        let report = try await wait(upTo: deadline(10)) { () -> OperationReport? in
+            if case .completed(let report) = controller.phase { return report }
+            return nil
+        }
+        try require(report.applied == ["Removed: 131KB · 2 items"],
+                    "applied: \(report.applied)")
+
+        // The stub — not the real Mole — ran, and during it the whitelist
+        // file held the untouched bytes from the run's start (the original
+        // plus the shield's own line) with the marked block carrying the
+        // unticked path appended.
+        try require(FileManager.default.fileExists(atPath: marker.path),
+                    "the stub ran")
+        let during = try String(contentsOf: capture, encoding: .utf8)
+        let openMarker = "# >>> mole-gui exclusions"
+        let closeMarker = "# <<< mole-gui exclusions"
+        guard let openStart = during.range(of: openMarker),
+              let closeStart = during.range(of: closeMarker,
+                                             range: openStart.upperBound..<during.endIndex)
+        else {
+            throw CheckFailure(description: "the block is there: \(during)")
+        }
+        try require(during.hasPrefix(original),
+                    "the original bytes keep their place: \(during)")
+        let block = during[openStart.upperBound..<closeStart.lowerBound]
+        try require(block.contains(unticked),
+                    "the unticked path is a block row: \(during)")
+        try require(!block.contains(shielded),
+                    "the shielded path stays a file line of its own: \(during)")
+        try require(during.contains(shielded),
+                    "the shield's pattern was written before the run: \(during)")
+
+        // After the run: the selection is reset, the block is restored away,
+        // and the permanent protection (the shield's pattern) stays.
+        try require(model.deselectedPaths.isEmpty,
+                    "the selection is reset: \(model.deselectedPaths)")
+        let after = try String(contentsOf: whitelistFile, encoding: .utf8)
+        try require(!after.contains(openMarker),
+                    "the block is gone: \(after)")
+        try require(after.hasPrefix(original) && after.contains(shielded),
+                    "the file is the run-start bytes, protection included: \(after)")
     }
 
     /// A cancelled run: the CLI reports «Cleanup cancelled» (its own ESC or
@@ -1775,11 +2035,13 @@ struct CleanCheck {
             "clean.empty", "clean.scopeAdmin", "clean.scopeUser",
             "clean.systemPreviewButton", "clean.systemPreviewNote",
             "clean.protect", "clean.unprotect",
+            "clean.checkboxHint", "clean.statusProtected", "clean.statusExcluded",
+            "clean.excludedSummary", "clean.excludedNoRescan",
             "clean.exclusions", "clean.exclusionsEmpty",
             "clean.exclusionsPlaceholder", "clean.exclusionsBrowse",
             "clean.exclusionsAdd", "clean.exclusionsInvalid",
             "clean.exclusionsDuplicate", "clean.builtinPattern",
-            "clean.cliOutput", "clean.confirmNote",
+            "clean.cliOutput", "clean.confirmNote", "clean.confirmExcluded",
             "clean.apply.gateNote", "clean.apply.disabled",
             "clean.apply.stalePreview", "clean.apply.staleList",
             "clean.apply.interrupted", "clean.apply.incomplete",
@@ -1803,6 +2065,7 @@ struct CleanCheck {
         for key in ["clean.previewSummary", "history.record.summary",
                     "history.mole.counts", "clean.error.failed", "clean.error.launch",
                     "clean.apply.exitOnly", "clean.exclusionsInvalid",
+                    "clean.excludedSummary",
                     "history.storeError", "history.moleError",
                     "history.record.size"] {
             try require((english[key] ?? "").contains("%"), "\(key) takes arguments in EN")

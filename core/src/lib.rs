@@ -62,6 +62,14 @@ pub enum MoleError {
     /// already spent): a fresh `mo clean --dry-run` preview is required first.
     #[error("The clean preview is stale; run a fresh preview before applying")]
     StalePreview,
+    /// One `exclusions` entry of a clean apply is not part of the confirmed
+    /// preview: it is neither one of the preview's item paths nor located
+    /// under one. The apply refuses it before the token is spent and before
+    /// anything spawns. A dedicated variant (chosen over a plain
+    /// `InvalidPath`) lets the interface tell «the selection left the
+    /// preview» from «the path is malformed».
+    #[error("The exclusion is not part of the current clean preview: {path}")]
+    ExclusionNotInPreview { path: String },
 }
 
 #[derive(uniffi::Object)]

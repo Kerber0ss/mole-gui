@@ -182,6 +182,12 @@
 "clean.exclusionsInvalid" = "Шаблон отклонён: %@";
 "clean.exclusionsDuplicate" = "Этот шаблон уже есть в исключениях.";
 "clean.builtinPattern" = "Встроенный";
+"clean.checkboxHint" = "Исключить этот элемент из ближайшего запуска без пересканирования.";
+"clean.statusProtected" = "В whitelist";
+"clean.statusExcluded" = "Исключено из этого запуска";
+"clean.excludedSummary" = "Исключено: %1$@ · объектов: %2$d";
+"clean.excludedNoRescan" = "Пересканировать не нужно — выбор уходит вместе с применением.";
+"clean.confirmExcluded" = "Снятые галки элементы исключаются только из этого запуска: применение защищает их временным блоком в whitelist, который затем удаляется.";
 "clean.cliOutput" = "Вывод CLI";
 "clean.confirmNote" = "Mole удаляет подтверждённые элементы сам и необратимо (rm -rf): отката нет, копии в Корзине нет — и запуск может опорожнить ~/.Trash. Whitelist Mole — единственная защита путей. Применение пересканирует заново, поэтому точный состав может немного разойтись с этим предпросмотром.";
 "clean.apply.gateNote" = "Применение недоступно: настоящий apply Mole закрыт релизным гейтом (фича сборки destructive-clean плюс токен MOLE_GUI_CLEAN_APPLY).";

@@ -89,7 +89,7 @@ final class MoleProbeModel: ObservableObject {
             case .Failed(_, let detail):
                 return .failed(.commandFailed(detail: detail))
             case .RelativePath, .Cancelled, .InvalidPath, .Parse, .Storage,
-                 .ApplyDisabled, .StalePreview:
+                 .ApplyDisabled, .StalePreview, .ExclusionNotInPreview:
                 return .failed(.generic)
             }
         }

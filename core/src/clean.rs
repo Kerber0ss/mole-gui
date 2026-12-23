@@ -21,11 +21,18 @@
 //! session the command is visible in. Every successful preview whose target
 //! list is fresh issues a token; a stale list issues none and clears the
 //! previous one — the apply accepts only the fresh token and spends it.
+//!
+//! The 2026-12-23 post-acceptance fix (PLAN.md 06.1) adds the per-run
+//! exclusions of the preview's checkboxes and shield buttons:
+//! [`clean_whitelist_matches`] recomputes the totals locally with Mole's own
+//! matcher semantics (no CLI run), and [`CleanScanner::apply`] carries the
+//! `exclusions` of the run into `~/.config/mole/whitelist` as one marked
+//! block that is removed again after every outcome.
 
 use std::{
     collections::HashSet,
     fs,
-    path::Path,
+    path::{Path, PathBuf},
     process::Stdio,
     sync::{
         atomic::{AtomicU64, Ordering},
@@ -172,6 +179,10 @@ pub struct CleanScanner {
     /// before the first one, after a successful apply spent it, and after a
     /// stale scan cleared it.
     token: Mutex<Option<String>>,
+    /// The standardized item paths of the preview the current token belongs
+    /// to. The apply validates its `exclusions` against exactly these paths;
+    /// the list is stored together with the token and cleared with it.
+    preview_paths: Mutex<Vec<String>>,
     /// A monotonic counter mixed into every token, so two scans never share
     /// one even within the same clock tick.
     tokens_issued: AtomicU64,
@@ -184,6 +195,7 @@ impl CleanScanner {
         Arc::new(Self {
             cancelled: watch::channel(false).0,
             token: Mutex::new(None),
+            preview_paths: Mutex::new(Vec::new()),
             tokens_issued: AtomicU64::new(0),
         })
     }
@@ -252,7 +264,9 @@ impl CleanScanner {
         result.map(|data| self.adopt_preview_token(data))
     }
 
-    /// Run the real `mo clean` against this scanner's fresh preview.
+    /// Run the real `mo clean` against this scanner's fresh preview, with
+    /// the per-run exclusions of the preview's checkboxes and shield buttons
+    /// (PLAN.md 06.1, the 2026-12-23 post-acceptance fix).
     ///
     /// `with_admin` chooses the mechanism: false runs Mole directly — the
     /// CLI adopts no sudo session from this process and skips the system
@@ -261,6 +275,29 @@ impl CleanScanner {
     /// one a successful `scan`/`scan_with_system` of this scanner issued for
     /// a fresh target list and not yet spent; a stale, spent or empty token
     /// is [`MoleError::StalePreview`] and nothing spawns.
+    ///
+    /// `exclusions` are the absolute paths the user unticked or shielded in
+    /// this run. Each one must be a preview item path or live under one
+    /// (compared standardized and ASCII-case-insensitive, like the APFS
+    /// paths they describe). A relative, empty, multi-line or control-
+    /// character value is [`MoleError::InvalidPath`]; a value that is
+    /// neither an item nor under one is [`MoleError::ExclusionNotInPreview`].
+    /// Both refusals happen before the token is spent, before the whitelist
+    /// file is touched and before anything spawns, and they precede the dev
+    /// gate so the more specific complaint survives a blocked apply.
+    ///
+    /// When `exclusions` is not empty, their standardized paths are written
+    /// into `~/.config/mole/whitelist` as one marked block —
+    /// `# >>> mole-gui exclusions <label>` … `# <<< mole-gui exclusions
+    /// <label>`, the label carrying the writing process's pid — appended to
+    /// the file's untouched original bytes, so Mole's own loader turns them
+    /// into protections for exactly this run. The block is removed after
+    /// every outcome (success, CLI error, cancellation, timeout), restoring
+    /// the file byte for byte; a block left behind by a crashed run is
+    /// removed by the next whitelist read ([`read_whitelist`]). Empty
+    /// `exclusions` never touch the file. The dev gate and the cancellation
+    /// are checked before the write for the same reason: a refused apply
+    /// leaves the file exactly as it was.
     ///
     /// The dev gate is checked at the single spawn point
     /// ([`run_apply`]): without the `destructive-clean` feature, the
@@ -277,6 +314,7 @@ impl CleanScanner {
         home: String,
         with_admin: bool,
         preview_token: String,
+        exclusions: Vec<String>,
     ) -> Result<CleanApplyData, MoleError> {
         if !Path::new(&executable).is_absolute() {
             return Err(MoleError::RelativePath);
@@ -296,13 +334,47 @@ impl CleanScanner {
             return Err(MoleError::StalePreview);
         }
 
-        let data =
-            run_apply(&executable, &home, with_admin, self.cancelled.subscribe()).await?;
+        // The exclusions must describe the preview the token confirms.
+        let preview_paths = {
+            let slot = self.preview_paths.lock().unwrap_or_else(|error| error.into_inner());
+            slot.clone()
+        };
+        let exclusions = validate_apply_exclusions(&exclusions, &preview_paths)?;
+
+        // The gate and the cancellation are checked here too so a refused
+        // apply never touches the whitelist file; `run_apply` re-checks both
+        // at the single spawn point.
+        if !apply_gate_allows(&executable) {
+            return Err(MoleError::ApplyDisabled);
+        }
+        let mut cancelled = self.cancelled.subscribe();
+        if *cancelled.borrow_and_update() {
+            return Err(MoleError::Cancelled);
+        }
+
+        // The per-run exclusion block: empty exclusions never touch the file.
+        let exclusion_block = if exclusions.is_empty() {
+            None
+        } else {
+            Some(write_exclusion_block(
+                &Path::new(&home).join(WHITELIST_SUFFIX),
+                &exclusions,
+            )?)
+        };
+
+        let data = run_apply(&executable, &home, with_admin, cancelled).await?;
         // The CLI ran against this preview (whatever it reported): spend the
         // token — a second apply requires a fresh preview.
         if let Ok(mut slot) = self.token.lock() {
             *slot = None;
         }
+        if let Ok(mut slot) = self.preview_paths.lock() {
+            slot.clear();
+        }
+        // The guard restores the whitelist byte for byte on every path out
+        // of the run (dropping it here makes the restore explicit; it would
+        // run at the end of the scope either way).
+        drop(exclusion_block);
         Ok(data)
     }
 
@@ -311,7 +383,9 @@ impl CleanScanner {
     /// list confirms nothing the apply would run (the apply rescans from
     /// scratch), so it issues no token and clears the previous one: the
     /// apply stays closed ([`MoleError::StalePreview`]) until a fresh
-    /// preview.
+    /// preview. The preview's item paths are stored together with the token —
+    /// the apply validates its `exclusions` against exactly them — and
+    /// cleared together with it.
     fn adopt_preview_token(&self, mut data: CleanPreviewData) -> CleanPreviewData {
         let issued: Option<String> = if data.list_fresh {
             let counter = self.tokens_issued.fetch_add(1, Ordering::SeqCst);
@@ -324,8 +398,20 @@ impl CleanScanner {
             None
         };
         data.preview_token = issued.clone().unwrap_or_default();
+        let paths: Vec<String> = if issued.is_some() {
+            data.categories
+                .iter()
+                .flat_map(|category| &category.items)
+                .map(|item| item.path.clone())
+                .collect()
+        } else {
+            Vec::new()
+        };
         if let Ok(mut slot) = self.token.lock() {
             *slot = issued;
+        }
+        if let Ok(mut slot) = self.preview_paths.lock() {
+            *slot = paths;
         }
         data
     }
@@ -573,6 +659,163 @@ async fn run_apply(
     } else {
         run_apply_direct(executable, home, cancelled).await
     }
+}
+
+// ---------------------------------------------------------------------------
+// The per-run exclusion block (the checkboxes and the shield buttons)
+// ---------------------------------------------------------------------------
+
+/// The opening marker of a per-run exclusion block, followed by the block's
+/// label. The markers are `#` comments, so Mole's own whitelist loader
+/// ignores them and reads the pattern rows between them as ordinary
+/// protections.
+const EXCLUSION_BLOCK_OPEN: &str = "# >>> mole-gui exclusions ";
+/// The closing marker of a per-run exclusion block; the label repeats so a
+/// reader can pair the two lines even when blocks interleave.
+const EXCLUSION_BLOCK_CLOSE: &str = "# <<< mole-gui exclusions ";
+
+/// The label of a new exclusion block: unique within and across processes
+/// (the writing pid, the nanos of the write, a counter) so a reader can tell
+/// the blocks of live applies from the leftovers of a crashed one — the
+/// label's first field is the writing pid ([`block_owner_alive`]).
+fn exclusion_block_label() -> String {
+    static BLOCKS_WRITTEN: AtomicU64 = AtomicU64::new(0);
+    let counter = BLOCKS_WRITTEN.fetch_add(1, Ordering::SeqCst);
+    let nanos = SystemTime::now()
+        .duration_since(SystemTime::UNIX_EPOCH)
+        .map(|since| since.as_nanos())
+        .unwrap_or(0);
+    format!("{}-{nanos}-{counter}", std::process::id())
+}
+
+/// The standardized, deduplicated exclusion paths of one apply, each
+/// validated against the confirmed preview: absolute, single-line, free of
+/// control characters, and equal to — or under — one of the preview's item
+/// paths (compared standardized and ASCII-case-insensitive, like Mole's own
+/// matcher and the APFS paths they describe). A malformed value is
+/// [`MoleError::InvalidPath`]; a value outside the preview is
+/// [`MoleError::ExclusionNotInPreview`]. Nothing is spent when the
+/// validation fails: the token stays and the whitelist file is untouched.
+fn validate_apply_exclusions(
+    exclusions: &[String],
+    preview_paths: &[String],
+) -> Result<Vec<String>, MoleError> {
+    let invalid = |detail: &str| MoleError::InvalidPath {
+        detail: detail.to_owned(),
+    };
+    let folded_preview: Vec<String> = preview_paths
+        .iter()
+        .map(|path| ascii_lower_match(path))
+        .collect();
+    let mut validated: Vec<String> = Vec::new();
+    for raw in exclusions {
+        let trimmed = raw.trim();
+        if trimmed.is_empty() {
+            return Err(invalid("the apply exclusion must not be empty"));
+        }
+        if trimmed.chars().any(char::is_control) {
+            return Err(invalid("the apply exclusion must be a single line"));
+        }
+        let Some(standardized) = standardize_absolute_path(trimmed) else {
+            return Err(invalid("the apply exclusion must be an absolute path"));
+        };
+        let folded = ascii_lower_match(&standardized);
+        let in_preview = folded_preview
+            .iter()
+            .any(|item| folded == *item || folded.starts_with(&format!("{item}/")));
+        if !in_preview {
+            return Err(MoleError::ExclusionNotInPreview {
+                path: trimmed.to_owned(),
+            });
+        }
+        if !validated.contains(&standardized) {
+            validated.push(standardized);
+        }
+    }
+    Ok(validated)
+}
+
+/// The temporary whitelist block of one apply run. The exclusions are
+/// appended to the file's original bytes as one marked block; dropping the
+/// guard restores the file byte for byte — on every outcome, success or
+/// error, cancellation or timeout — or removes it again when the run created
+/// the file (only while it still holds exactly what the run wrote; a
+/// concurrent edit during the apply is not deleted). A restore that fails
+/// (full disk, permissions) leaves the block in place: the next whitelist
+/// read removes it once the writing process is gone.
+struct ExclusionBlockGuard {
+    path: PathBuf,
+    /// The file's exact content before the block was written; `None` when
+    /// the file did not exist (the run created it).
+    original: Option<String>,
+    /// What the guard wrote, for the no-original case.
+    written: String,
+}
+
+impl Drop for ExclusionBlockGuard {
+    fn drop(&mut self) {
+        match &self.original {
+            Some(original) => {
+                let _ = write_whitelist_atomic(&self.path, original);
+            }
+            None => {
+                let untouched = fs::read(&self.path)
+                    .map(|current| current == self.written.as_bytes())
+                    .unwrap_or(false);
+                if untouched {
+                    let _ = fs::remove_file(&self.path);
+                }
+            }
+        }
+    }
+}
+
+/// Append the exclusion block to the whitelist file (creating the parent
+/// directories like [`add_whitelist`] does) and return the guard restoring
+/// it. The write is atomic ([`write_whitelist_atomic`]); a failed read or
+/// write is [`MoleError::Storage`] and nothing spawns.
+fn write_exclusion_block(
+    path: &Path,
+    exclusions: &[String],
+) -> Result<ExclusionBlockGuard, MoleError> {
+    let (original, existed) = match fs::read_to_string(path) {
+        Ok(text) => (text, true),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => (String::new(), false),
+        Err(error) => {
+            return Err(MoleError::Storage {
+                detail: format!("{}: {error}", path.display()),
+            })
+        }
+    };
+    // Keep the file line-structured, then append the marked block; every
+    // original byte stays in place.
+    let mut updated = original.clone();
+    if !updated.is_empty() && !updated.ends_with('\n') {
+        updated.push('\n');
+    }
+    let label = exclusion_block_label();
+    updated.push_str(EXCLUSION_BLOCK_OPEN);
+    updated.push_str(&label);
+    updated.push('\n');
+    for exclusion in exclusions {
+        updated.push_str(exclusion);
+        updated.push('\n');
+    }
+    updated.push_str(EXCLUSION_BLOCK_CLOSE);
+    updated.push_str(&label);
+    updated.push('\n');
+
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|error| MoleError::Storage {
+            detail: format!("{}: {error}", parent.display()),
+        })?;
+    }
+    write_whitelist_atomic(path, &updated)?;
+    Ok(ExclusionBlockGuard {
+        path: path.to_path_buf(),
+        original: existed.then_some(original),
+        written: updated,
+    })
 }
 
 /// The direct (non-pty) apply: `mo clean` with piped stdout/stderr, stdin
@@ -995,6 +1238,12 @@ pub fn parse_size_label(label: &str) -> Option<i64> {
 /// is not a comment. Comments, blank lines and special tokens (`FINDER_METADATA`
 /// and the like) are preserved in the file but are not patterns. An absent
 /// file is an empty list, not an error.
+///
+/// The read also prunes the exclusion blocks a previous (crashed) apply left
+/// behind: a marked block whose owner process is gone is removed from the
+/// file — atomically — before the patterns are reported, so the ghosts of
+/// dead runs never accumulate. A block of a live apply (this process or
+/// another running instance) is kept.
 #[uniffi::export]
 pub fn read_whitelist(file: String) -> Result<Vec<String>, MoleError> {
     let path = Path::new(&file);
@@ -1003,22 +1252,110 @@ pub fn read_whitelist(file: String) -> Result<Vec<String>, MoleError> {
             detail: "the whitelist path must be absolute".to_owned(),
         });
     }
+    let text = match load_whitelist_text(path)? {
+        Some(text) => text,
+        None => return Ok(Vec::new()),
+    };
+    Ok(active_patterns(&text))
+}
+
+/// Read the whitelist file and prune stale exclusion blocks from its text:
+/// `Ok(None)` for an absent file, `Ok(Some(text))` for the file's content
+/// with the dead blocks removed — and the file rewritten atomically when a
+/// block was pruned. Shared by the read and the edit entry points so all of
+/// them see, and leave, the same clean state.
+fn load_whitelist_text(path: &Path) -> Result<Option<String>, MoleError> {
     let text = match fs::read_to_string(path) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => {
             return Err(MoleError::Storage {
                 detail: format!("{}: {error}", path.display()),
             })
         }
     };
-    Ok(active_patterns(&text))
+    match prune_stale_exclusion_blocks(&text) {
+        Some(cleaned) => {
+            write_whitelist_atomic(path, &cleaned)?;
+            Ok(Some(cleaned))
+        }
+        None => Ok(Some(text)),
+    }
+}
+
+/// Whether a block's owner process is still alive: the label's first field
+/// is the writing pid, and a pid that no longer exists (or a label without a
+/// parseable pid) marks the block as the leftover of a crashed run. A pid
+/// that exists under another user (`EPERM`) counts as alive — better keep a
+/// live block than prune it. A pid can also be reused by an unrelated
+/// process, which keeps such a block alive a little longer than it should
+/// (documented limitation).
+fn block_owner_alive(label: &str) -> bool {
+    let Some(pid) = label
+        .split('-')
+        .next()
+        .and_then(|field| field.parse::<i32>().ok())
+        .filter(|pid| *pid > 0)
+    else {
+        return false;
+    };
+    if unsafe { libc::kill(pid as libc::pid_t, 0) } == 0 {
+        return true;
+    }
+    std::io::Error::last_os_error().raw_os_error() == Some(libc::EPERM)
+}
+
+/// Remove the exclusion blocks whose owner process is gone from the
+/// whitelist text, or `None` when every block (and the file itself) is
+/// clean. A block spans its open line, its pattern rows and the matching
+/// close line (same label) — or the end of the file when it was cut short
+/// by a crash. Mole's loader ignores `#` comments, so a leftover block
+/// protects nothing on its own, but its pattern rows are active patterns
+/// until removed and the GUI's editor would show them. A block nested
+/// inside another (two overlapping applies) is pruned with its outer block.
+fn prune_stale_exclusion_blocks(text: &str) -> Option<String> {
+    let mut kept: Vec<&str> = Vec::new();
+    let mut pruned = false;
+    let pieces: Vec<&str> = text.split_inclusive('\n').collect();
+    let mut index = 0;
+    while index < pieces.len() {
+        let Some(label) = pieces[index].trim().strip_prefix(EXCLUSION_BLOCK_OPEN) else {
+            kept.push(pieces[index]);
+            index += 1;
+            continue;
+        };
+        let label = label.trim();
+        let alive = block_owner_alive(label);
+        let mut cursor = index + 1;
+        while cursor < pieces.len() {
+            let candidate = pieces[cursor].trim();
+            if candidate.starts_with(EXCLUSION_BLOCK_CLOSE)
+                && candidate.strip_prefix(EXCLUSION_BLOCK_CLOSE).map(str::trim) == Some(label)
+            {
+                cursor += 1;
+                break;
+            }
+            cursor += 1;
+        }
+        if alive {
+            kept.extend_from_slice(&pieces[index..cursor]);
+        } else {
+            pruned = true;
+        }
+        index = cursor;
+    }
+    if pruned {
+        Some(kept.concat())
+    } else {
+        None
+    }
 }
 
 /// Append one pattern to the whitelist file, creating the parent directory.
 /// Comments and every other line are preserved byte for byte; a pattern that
 /// is already active is not duplicated. Empty and multi-line patterns are
-/// rejected. Returns the active patterns after the change.
+/// rejected. Stale exclusion blocks of dead applies are pruned first (see
+/// [`read_whitelist`]). Returns the active patterns after the change.
 #[uniffi::export]
 pub fn add_whitelist(file: String, pattern: String) -> Result<Vec<String>, MoleError> {
     let path = Path::new(&file);
@@ -1029,14 +1366,9 @@ pub fn add_whitelist(file: String, pattern: String) -> Result<Vec<String>, MoleE
     }
     let pattern = validate_pattern(&pattern)?;
 
-    let existing = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(error) => {
-            return Err(MoleError::Storage {
-                detail: format!("{}: {error}", path.display()),
-            })
-        }
+    let existing = match load_whitelist_text(path)? {
+        Some(text) => text,
+        None => String::new(),
     };
     if active_patterns(&existing).iter().any(|active| active == &pattern) {
         return Ok(active_patterns(&existing));
@@ -1062,8 +1394,9 @@ pub fn add_whitelist(file: String, pattern: String) -> Result<Vec<String>, MoleE
 /// Remove one pattern from the whitelist file: only the lines equal to it
 /// (trimmed comparison) are dropped, every other line — comments, blank lines,
 /// special tokens and other patterns — stays byte for byte. An absent file or
-/// an absent pattern is not an error. Returns the active patterns after the
-/// change.
+/// an absent pattern is not an error. Stale exclusion blocks of dead applies
+/// are pruned first (see [`read_whitelist`]). Returns the active patterns
+/// after the change.
 #[uniffi::export]
 pub fn remove_whitelist(file: String, pattern: String) -> Result<Vec<String>, MoleError> {
     let path = Path::new(&file);
@@ -1074,14 +1407,9 @@ pub fn remove_whitelist(file: String, pattern: String) -> Result<Vec<String>, Mo
     }
     let pattern = validate_pattern(&pattern)?;
 
-    let existing = match fs::read_to_string(path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => {
-            return Err(MoleError::Storage {
-                detail: format!("{}: {error}", path.display()),
-            })
-        }
+    let existing = match load_whitelist_text(path)? {
+        Some(text) => text,
+        None => return Ok(Vec::new()),
     };
 
     let kept: Vec<&str> = existing
@@ -1241,6 +1569,422 @@ fn normalize_tilde_path(inner: &str) -> Option<String> {
     } else {
         Some(format!("~/{}", parts.join("/")))
     }
+}
+
+// ---------------------------------------------------------------------------
+// The whitelist matcher (Mole `is_path_whitelisted` parity)
+// ---------------------------------------------------------------------------
+
+/// Does `path` match any of the whitelist `patterns`?
+///
+/// The conservative Rust counterpart of Mole's `is_path_whitelisted`
+/// (`lib/core/app_protection.sh`, Mole 1.77.0). The GUI uses it to recompute
+/// the preview totals locally when a checkbox is unticked or a path is
+/// shielded, without re-running the CLI (PLAN.md 06.1, the 2026-12-23
+/// post-acceptance fix). The semantics mirror Mole's:
+///
+/// - Both endpoints are normalized the way Mole normalizes them: runs of `//`
+///   collapse to `/` and one trailing `/` is dropped. Mole's empty-target
+///   rule applies: a path that normalizes to nothing (`/`) is protected by
+///   any absolute pattern.
+/// - The comparison is ASCII-case-insensitive — both sides are lowercased
+///   like `mole_ascii_lowercase` — except for patterns containing a `[`
+///   bracket expression, which are compared exactly (Mole keeps bracket
+///   entries unfolded so `[!A-Z]` and `[[:upper:]]` mean what they say).
+///   Non-ASCII letters never fold: APFS case-folding of «Ёлка»/«ёлка» is a
+///   divergence (below).
+/// - A pattern without glob characters (`*`, `?`, `[`) matches the exact
+///   path, the path's descendants, and the pattern's ancestors — always at
+///   `/` boundaries, so `Foo` protects `Foo` and `Foo/…`, never `Foobar`.
+/// - A glob pattern matches segment by segment: `*` and `?` stay inside one
+///   path segment, `[...]` is a character class (with `!`/`^` negation,
+///   `a-z` ranges and the leading-`]`-is-literal rule), `\` escapes the next
+///   character, and a whole-segment `**` spans zero or more segments. As in
+///   Mole, the match succeeds when every segment of the shorter side matches
+///   the corresponding segment of the other, so a pattern protects the
+///   subtree it names and the ancestors of what it names.
+/// - A relative pattern never matches an absolute path and vice versa.
+///
+/// Divergences from Mole — all of them match *fewer* paths, so the GUI never
+/// claims an exclusion Mole would not honour:
+///
+/// - `~` and `$HOME` are not expanded here: Mole's whitelist loader expands
+///   them against `$HOME` before `is_path_whitelisted` ever sees a pattern;
+///   a `~/…` pattern passed to this function is compared literally and does
+///   not match an absolute path. Callers expand `~/…` first (the GUI knows
+///   the home).
+/// - Patterns Mole's loader would drop are skipped here too, so the answer
+///   matches what Mole actually protects: empty entries, entries with a `..`
+///   component, control characters, `//`, and the protected system roots
+///   (`/`, `/System…`, `/bin…`, `/sbin…`, `/usr/bin…`, `/usr/sbin…`,
+///   `/etc…`, `/var/db…`) with their subtrees. The loader also requires
+///   non-sentinel rows to be absolute; relative rows simply never match an
+///   absolute path here.
+/// - Mole's fast literal-prefix shortcut (`/a*b` matching `/a/b` by
+///   consuming the `a*` segment as the literal `/a`) and its raw-prefix
+///   trailing-`*` arm can match a few paths this per-segment implementation
+///   does not.
+/// - Corners inside pattern segments differ: POSIX classes like
+///   `[[:alpha:]]` (this matcher reads the class members literally),
+///   extglob `@(a|b)` (Mole escapes the parentheses so they match literally;
+///   here `(`, `)`, `@`, `|` are ordinary characters anyway), an unclosed
+///   `[` (Mole treats it as literal text, this matcher never matches it),
+///   and a trailing lone `\`.
+/// - Relative endpoints take Mole's relative branch, where the whole path is
+///   matched against the whole pattern as one segment (`*` may cross `/`);
+///   the GUI only ever passes absolute paths.
+#[uniffi::export]
+pub fn clean_whitelist_matches(path: String, patterns: Vec<String>) -> bool {
+    if path.is_empty() {
+        // Mole's first guard: an empty target is never whitelisted. (The
+        // empty-target rule below is for paths that *normalize* to nothing,
+        // like "/" — Mole checks the raw input first.)
+        return false;
+    }
+    let target = normalize_match_endpoint(&path);
+    let target_is_abs = target.starts_with('/');
+    if target.is_empty() {
+        // Mole's empty-target rule: a path that normalizes to nothing ("/")
+        // is protected by any absolute pattern — with the loader's rows
+        // filtered out, so the answer matches what Mole would protect (the
+        // loader drops "/" as a protected system root, for instance).
+        return patterns.iter().any(|raw| {
+            let pattern = raw.trim();
+            !pattern.is_empty()
+                && !loader_rejects_whitelist_pattern(pattern)
+                && pattern.starts_with('/')
+        });
+    }
+    let folded_target = ascii_lower_match(&target);
+    for raw in &patterns {
+        let pattern = raw.trim();
+        if pattern.is_empty() || loader_rejects_whitelist_pattern(pattern) {
+            continue;
+        }
+        // Mole folds every pattern without a bracket expression and compares
+        // it against the folded target; bracket entries stay exact on both
+        // sides.
+        let has_bracket = pattern.contains('[');
+        let effective_target: &str = if has_bracket { &target } else { &folded_target };
+        let effective_pattern = if has_bracket {
+            pattern.to_owned()
+        } else {
+            ascii_lower_match(pattern)
+        };
+        if whitelist_pattern_matches(effective_target, target_is_abs, &effective_pattern) {
+            return true;
+        }
+    }
+    false
+}
+
+/// The endpoint normalization both sides receive in Mole: runs of `/`
+/// collapse to a single `/` (Mole loops until no `//` remains) and one
+/// trailing `/` is dropped. `/` itself normalizes to the empty string —
+/// Mole's empty-target rule.
+fn normalize_match_endpoint(raw: &str) -> String {
+    let mut collapsed = String::with_capacity(raw.len());
+    let mut previous_was_slash = false;
+    for character in raw.chars() {
+        if character == '/' {
+            if previous_was_slash {
+                continue;
+            }
+            previous_was_slash = true;
+        } else {
+            previous_was_slash = false;
+        }
+        collapsed.push(character);
+    }
+    if collapsed.ends_with('/') {
+        collapsed.pop();
+    }
+    collapsed
+}
+
+/// The ASCII-only lowercase fold of `mole_ascii_lowercase`: only A–Z fold;
+/// every other character — including non-ASCII letters — is untouched.
+fn ascii_lower_match(text: &str) -> String {
+    if !text.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        return text.to_owned();
+    }
+    text.chars()
+        .map(|character| {
+            if character.is_ascii_uppercase() {
+                character.to_ascii_lowercase()
+            } else {
+                character
+            }
+        })
+        .collect()
+}
+
+/// The rows Mole's whitelist loader (`load_mole_whitelist`) drops before
+/// `is_path_whitelisted` ever sees them: empty rows, `..` traversal, control
+/// characters, consecutive slashes, and the protected system roots with
+/// their subtrees. The GUI's [`read_whitelist`] returns the file's rows as
+/// written, so the matcher applies the same filters to keep its answer equal
+/// to what Mole would protect.
+fn loader_rejects_whitelist_pattern(pattern: &str) -> bool {
+    if pattern.contains("..") || pattern.contains("//") || pattern.chars().any(char::is_control) {
+        return true;
+    }
+    const PROTECTED_ROOTS: [&str; 8] = [
+        "/",
+        "/System",
+        "/bin",
+        "/sbin",
+        "/usr/bin",
+        "/usr/sbin",
+        "/etc",
+        "/var/db",
+    ];
+    PROTECTED_ROOTS
+        .iter()
+        .any(|root| pattern == *root || pattern.starts_with(&format!("{root}/")))
+}
+
+/// One pattern against one normalized target, both already folded (or kept
+/// exact) per the bracket rule.
+fn whitelist_pattern_matches(target: &str, target_is_abs: bool, pattern: &str) -> bool {
+    // Mole's arm decision: a pattern with `?`, `[` or `*` anywhere is a glob
+    // pattern; everything else takes the literal fast path. (Bash's case
+    // arm `*\**?*` really does catch every pattern containing a `*`, so the
+    // separate "trailing star" arm is unreachable in Mole 1.77.0.)
+    let is_glob = pattern.contains(['*', '?', '[']);
+
+    // Pattern-side normalization: glob patterns first go through Mole's
+    // `\/` unescaping (`_mole_glob_unescape_slashes`); both arms then
+    // collapse `//` and drop one trailing `/`.
+    let normalized = if is_glob && pattern.contains("\\/") {
+        let mut unescaped = String::with_capacity(pattern.len());
+        let mut characters = pattern.chars().peekable();
+        while let Some(character) = characters.next() {
+            if character == '\\' && characters.peek() == Some(&'/') {
+                characters.next();
+                unescaped.push('/');
+            } else {
+                unescaped.push(character);
+            }
+        }
+        normalize_match_endpoint(&unescaped)
+    } else {
+        normalize_match_endpoint(pattern)
+    };
+    let pattern = normalized.as_str();
+
+    if pattern.is_empty() {
+        // Mole's fast path: an emptied pattern ("/" or "//") protects every
+        // absolute target.
+        return target_is_abs;
+    }
+
+    // Mole matches a glob pattern only against a target of the same
+    // absoluteness (the general arm skips the other kind).
+    if pattern.starts_with('/') != target_is_abs {
+        return false;
+    }
+
+    if !is_glob {
+        // The literal fast path: the exact path, the path's descendants, or
+        // the pattern's ancestors — always at `/` boundaries.
+        return target == pattern
+            || pattern.starts_with(&format!("{target}/"))
+            || target.starts_with(&format!("{pattern}/"));
+    }
+
+    glob_path_matches(target, pattern)
+}
+
+/// Mole's `_mole_glob_path_matches` for normalized endpoints of the same
+/// absoluteness: the literal-prefix gate of the general arm, the
+/// literal-directory ancestor rule, then either the `**` segment matcher or
+/// the pairwise per-segment matcher.
+fn glob_path_matches(target: &str, pattern: &str) -> bool {
+    if !target.starts_with('/') {
+        // Mole's relative branch: the whole relative path is matched against
+        // the whole relative pattern as one segment (`*` may cross `/`).
+        return segment_glob_matches(target, pattern);
+    }
+
+    // The general arm's literal-prefix gate (skipped for patterns holding a
+    // backslash): the pattern's literal prefix (`%%[*?[]*`) either sits
+    // under the target — protecting the target as an ancestor — or the
+    // target must start with it.
+    if !pattern.contains('\\') {
+        if let Some(literal_prefix) = pattern
+            .find(['*', '?', '['])
+            .map(|index| &pattern[..index])
+            .filter(|prefix| !prefix.is_empty())
+        {
+            if literal_prefix.starts_with(&format!("{target}/")) {
+                return true;
+            }
+            if !target.starts_with(literal_prefix) {
+                return false;
+            }
+        }
+    }
+
+    // `_mole_glob_path_matches`: the pattern's literal directory prefix
+    // (`%%[*?\[]*`, backslash included) anchors the match.
+    let before_meta = pattern
+        .find(['*', '?', '\\', '['])
+        .map(|index| &pattern[..index])
+        .unwrap_or(pattern);
+    let literal_directory = match before_meta.rfind('/') {
+        Some(index) => &before_meta[..index],
+        None => "",
+    };
+
+    let (target_rest, pattern_rest) = if !literal_directory.is_empty() {
+        if literal_directory == target || literal_directory.starts_with(&format!("{target}/")) {
+            // The pattern's literal directory is the target itself or lies
+            // under it: the target is an ancestor (or equal) of what the
+            // pattern names — protected.
+            return true;
+        }
+        if !target.starts_with(&format!("{literal_directory}/")) {
+            return false;
+        }
+        (
+            &target[literal_directory.len() + 1..],
+            &pattern[literal_directory.len() + 1..],
+        )
+    } else {
+        (
+            target.trim_start_matches('/'),
+            pattern.trim_start_matches('/'),
+        )
+    };
+
+    let target_segments: Vec<&str> = target_rest.split('/').collect();
+    let pattern_segments: Vec<&str> = pattern_rest.split('/').collect();
+
+    // Mole switches to the `**` matcher when the remainder holds a
+    // whole-segment `**` ("/**/" in "/$p_rest/").
+    if format!("/{pattern_rest}/").contains("/**/") {
+        return match_from_segments(&target_segments, 0, &pattern_segments, 0);
+    }
+
+    // Pairwise per-segment matching with Mole's exhaustion rule: the match
+    // succeeds when every segment of the shorter side matches the
+    // corresponding segment of the other side (a pattern protects its
+    // subtree and the ancestors of what it names).
+    let shared = target_segments.len().min(pattern_segments.len());
+    (0..shared).all(|index| segment_glob_matches(target_segments[index], pattern_segments[index]))
+}
+
+/// Mole's `_mole_glob_match_from`: a whole-segment `**` spans zero or more
+/// target segments (consecutive `**` collapse into one); the pattern
+/// segments after it must match the target segments from some position, with
+/// the same pairwise exhaustion rule.
+fn match_from_segments(target: &[&str], ti: usize, pattern: &[&str], pi: usize) -> bool {
+    let mut ti = ti;
+    let mut pi = pi;
+    while ti < target.len() && pi < pattern.len() {
+        if pattern[pi] == "**" {
+            let mut next = pi;
+            while next < pattern.len() && pattern[next] == "**" {
+                next += 1;
+            }
+            if next >= pattern.len() {
+                // A trailing `**` matches everything below.
+                return true;
+            }
+            // Try every position from `ti` (Mole's `k` loop runs while
+            // `k < t_len`): `**` spans zero or more segments.
+            for start in ti..target.len() {
+                if match_from_segments(target, start, pattern, next) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        if !segment_glob_matches(target[ti], pattern[pi]) {
+            return false;
+        }
+        ti += 1;
+        pi += 1;
+    }
+    true
+}
+
+/// One path segment against one pattern segment, bash's `[[ == ]]` glob:
+/// `*` (zero or more characters inside the segment), `?` (exactly one),
+/// `[...]` classes (with `!`/`^` negation, `a-z` ranges, and a `]` in the
+/// first member position counting as a literal member), `\` escaping the
+/// next character, and `(`, `)`, `@`, `|`, `{`, `}` as ordinary characters
+/// (Mole escapes extglob parentheses so they match literally — treating them
+/// as plain characters is the same outcome).
+fn segment_glob_matches(text: &str, pattern: &str) -> bool {
+    glob_char_sequence(
+        &text.chars().collect::<Vec<char>>(),
+        &pattern.chars().collect::<Vec<char>>(),
+    )
+}
+
+fn glob_char_sequence(text: &[char], pattern: &[char]) -> bool {
+    match pattern.first() {
+        None => text.is_empty(),
+        // A backslash escapes the next character (a trailing lone backslash
+        // stays literal, as bash treats it).
+        Some('\\') if pattern.len() > 1 => {
+            !text.is_empty()
+                && text[0] == pattern[1]
+                && glob_char_sequence(&text[1..], &pattern[2..])
+        }
+        Some('*') => (0..=text.len())
+            .any(|skip| glob_char_sequence(&text[skip..], &pattern[1..])),
+        Some('?') => !text.is_empty() && glob_char_sequence(&text[1..], &pattern[1..]),
+        Some('[') => match bracket_class_matches(text, pattern) {
+            // The class consumes one character of the text; the pattern
+            // continues after the closing ']'. An unclosed '[' never matches.
+            Some((matched, next)) => matched && glob_char_sequence(&text[1..], &pattern[next..]),
+            None => false,
+        },
+        Some(character) => {
+            !text.is_empty() && text[0] == *character && glob_char_sequence(&text[1..], &pattern[1..])
+        }
+    }
+}
+
+/// A `[...]` class in the pattern segment: the optional `!`/`^` negation,
+/// members until the closing `]` (a `]` right after the opening bracket or
+/// the negation marker is a literal member), and `a-z` ranges. Returns
+/// whether the class matched the first character of the text and the pattern
+/// index after the closing `]`; `None` for an unclosed `[` — Mole treats it
+/// as literal text (documented divergence).
+fn bracket_class_matches(text: &[char], pattern: &[char]) -> Option<(bool, usize)> {
+    let negated = matches!(pattern.get(1), Some('!') | Some('^'));
+    let start = if negated { 2 } else { 1 };
+    let mut index = start;
+    // A `]` in the first member position is a literal member.
+    if pattern.get(index) == Some(&']') {
+        index += 1;
+    }
+    let close = pattern[index..].iter().position(|character| *character == ']')?;
+    let close = index + close;
+    let members = &pattern[start..close];
+    let mut in_set = false;
+    let mut member = 0;
+    while member < members.len() {
+        if member + 2 < members.len() && members[member + 1] == '-' {
+            // A range: members[member]..=members[member + 2].
+            if !text.is_empty() && text[0] >= members[member] && text[0] <= members[member + 2] {
+                in_set = true;
+            }
+            member += 3;
+        } else {
+            if !text.is_empty() && text[0] == members[member] {
+                in_set = true;
+            }
+            member += 1;
+        }
+    }
+    // The class matches exactly one character: an empty text never matches,
+    // negated or not.
+    Some((!text.is_empty() && in_set != negated, close + 1))
 }
 
 // ---------------------------------------------------------------------------
@@ -1578,7 +2322,7 @@ fi"#,
         // the stale scan cleared the scanner's slot.
         for token in [stale.preview_token.clone(), fresh.preview_token.clone()] {
             match scanner
-                .apply(script.clone(), home_str.clone(), false, token)
+                .apply(script.clone(), home_str.clone(), false, token, Vec::new())
                 .await
             {
                 Err(MoleError::StalePreview) => {}
@@ -2173,7 +2917,13 @@ fi"#,
         // both mechanisms, and the stub is never reached.
         for with_admin in [false, true] {
             match scanner
-                .apply(script.clone(), home_str.clone(), with_admin, preview.preview_token.clone())
+                .apply(
+                    script.clone(),
+                    home_str.clone(),
+                    with_admin,
+                    preview.preview_token.clone(),
+                    Vec::new(),
+                )
                 .await
             {
                 Err(MoleError::ApplyDisabled) => {}
@@ -2204,7 +2954,13 @@ fi"#,
         let scanner = CleanScanner::new();
         // No scan yet: nothing is fresh.
         match scanner
-            .apply(script.clone(), home_str.clone(), false, "anything".to_owned())
+            .apply(
+                script.clone(),
+                home_str.clone(),
+                false,
+                "anything".to_owned(),
+                Vec::new(),
+            )
             .await
         {
             Err(MoleError::StalePreview) => {}
@@ -2225,7 +2981,7 @@ fi"#,
         for stale in [String::new(), "  ".to_owned(), first.preview_token.clone()] {
             let label = stale.clone();
             match scanner
-                .apply(script.clone(), home_str.clone(), true, stale)
+                .apply(script.clone(), home_str.clone(), true, stale, Vec::new())
                 .await
             {
                 Err(MoleError::StalePreview) => {}
@@ -2237,7 +2993,7 @@ fi"#,
         // The fresh token passes the token check and reaches the (closed)
         // gate: ApplyDisabled, still no spawn.
         match scanner
-            .apply(script.clone(), home_str, false, second.preview_token)
+            .apply(script.clone(), home_str, false, second.preview_token, Vec::new())
             .await
         {
             Err(MoleError::ApplyDisabled) => {}
@@ -2253,13 +3009,25 @@ fi"#,
         let scanner = CleanScanner::new();
         assert!(matches!(
             scanner
-                .apply("relative/mo".to_owned(), "/home".to_owned(), false, "t".to_owned())
+                .apply(
+                    "relative/mo".to_owned(),
+                    "/home".to_owned(),
+                    false,
+                    "t".to_owned(),
+                    Vec::new()
+                )
                 .await,
             Err(MoleError::RelativePath)
         ));
         assert!(matches!(
             scanner
-                .apply("/bin/mo".to_owned(), "relative/home".to_owned(), false, "t".to_owned())
+                .apply(
+                    "/bin/mo".to_owned(),
+                    "relative/home".to_owned(),
+                    false,
+                    "t".to_owned(),
+                    Vec::new()
+                )
                 .await,
             Err(MoleError::InvalidPath { .. })
         ));
@@ -2291,7 +3059,13 @@ fi"#,
         assert!(clean_apply_available());
 
         let data = scanner
-            .apply(script.clone(), home_str.clone(), false, preview.preview_token.clone())
+            .apply(
+                script.clone(),
+                home_str.clone(),
+                false,
+                preview.preview_token.clone(),
+                Vec::new(),
+            )
             .await
             .expect("the apply runs");
         assert_eq!(data.status, CleanApplyStatus::Complete);
@@ -2312,7 +3086,7 @@ fi"#,
 
         // The applied preview is spent: a second apply needs a fresh one.
         match scanner
-            .apply(script, home_str, false, preview.preview_token)
+            .apply(script, home_str, false, preview.preview_token, Vec::new())
             .await
         {
             Err(MoleError::StalePreview) => {}
@@ -2400,6 +3174,829 @@ fi"#,
         assert_eq!(direct, vec!["~/Library/Caches/foo".to_owned()]);
         let text = fs::read_to_string(&file).expect("text");
         assert_eq!(text.matches("~/Library/Caches/foo").count(), 1, "one line in the file: {text:?}");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    // -----------------------------------------------------------------------
+    // The whitelist matcher (Mole is_path_whitelisted parity)
+    // -----------------------------------------------------------------------
+
+    /// The exact path, the path's descendants and the pattern's ancestors all
+    /// match at `/` boundaries; the sibling with a common prefix does not.
+    #[test]
+    fn whitelist_matcher_exact_and_nested_paths() {
+        let pattern = "/Users/x/Library/Caches/Foo";
+        assert!(
+            clean_whitelist_matches(pattern.to_owned(), vec![pattern.to_owned()]),
+            "the exact path matches"
+        );
+        assert!(
+            clean_whitelist_matches(format!("{pattern}/Bar"), vec![pattern.to_owned()]),
+            "a descendant of the pattern matches (the subtree is protected)"
+        );
+        assert!(
+            clean_whitelist_matches(format!("{pattern}/Bar/Deep/file"), vec![pattern.to_owned()]),
+            "nested descendants match"
+        );
+        assert!(
+            clean_whitelist_matches(pattern.to_owned(), vec![format!("{pattern}/Bar")]),
+            "the ancestor of a pattern matches"
+        );
+        assert!(
+            !clean_whitelist_matches(
+                "/Users/x/Library/Caches/Foobar".to_owned(),
+                vec![pattern.to_owned()]
+            ),
+            "the sibling with a common prefix does not match"
+        );
+        assert!(
+            !clean_whitelist_matches(
+                "/Users/x/Library/Caches/Foo/Bar".to_owned(),
+                vec!["/Users/x/Library/Caches/Fo".to_owned()]
+            ),
+            "a shorter common prefix does not match either"
+        );
+    }
+
+    /// `*` and `?` stay inside one segment; `**` spans segments; a glob
+    /// pattern protects its subtree and the ancestors of what it names.
+    #[test]
+    fn whitelist_matcher_segment_globs() {
+        let caches = "/Users/x/Library/Caches";
+        assert!(
+            clean_whitelist_matches(format!("{caches}/Chrome"), vec![format!("{caches}/*")]),
+            "the segment glob matches the entry"
+        );
+        assert!(
+            clean_whitelist_matches(format!("{caches}/Chrome/Nested"), vec![format!("{caches}/*")]),
+            "the glob pattern protects the entry's subtree"
+        );
+        assert!(
+            !clean_whitelist_matches(
+                "/Users/x/Library/Logs/Chrome".to_owned(),
+                vec![format!("{caches}/*")]
+            ),
+            "the glob does not reach into another directory"
+        );
+        assert!(
+            clean_whitelist_matches("/Users/x/Foo1".to_owned(), vec!["/Users/x/Foo?".to_owned()]),
+            "the question mark matches one character"
+        );
+        assert!(
+            !clean_whitelist_matches(
+                "/Users/x/Foo12".to_owned(),
+                vec!["/Users/x/Foo?".to_owned()]
+            ),
+            "the question mark matches exactly one character"
+        );
+        assert!(
+            !clean_whitelist_matches(
+                "/Users/x/a/b".to_owned(),
+                vec!["/Users/x/*b".to_owned()]
+            ),
+            "a `*` never crosses a `/`"
+        );
+        assert!(
+            clean_whitelist_matches(
+                "/Users/x/a/b/Cache".to_owned(),
+                vec!["/Users/x/**/Cache".to_owned()]
+            ),
+            "a whole-segment ** spans segments"
+        );
+        assert!(
+            clean_whitelist_matches(
+                "/Users/x/Cache".to_owned(),
+                vec!["/Users/x/**/Cache".to_owned()]
+            ),
+            "** spans zero segments"
+        );
+        assert!(
+            clean_whitelist_matches(
+                "/Users/x/a/b".to_owned(),
+                vec!["/Users/x/**".to_owned()]
+            ),
+            "a trailing ** matches everything below"
+        );
+        // Mole's general-arm literal-prefix gate: a pattern whose literal
+        // prefix sits under the target protects the target.
+        assert!(
+            clean_whitelist_matches(
+                "/Users/x".to_owned(),
+                vec!["/Users/x/Library/Caches/*".to_owned()]
+            ),
+            "the ancestor rule holds for glob patterns too"
+        );
+    }
+
+    /// The comparison is ASCII-case-insensitive unless the pattern holds a
+    /// bracket expression; non-ASCII letters never fold.
+    #[test]
+    fn whitelist_matcher_case_rules() {
+        assert!(
+            clean_whitelist_matches(
+                "/Users/x/Library/Caches/Chrome".to_owned(),
+                vec!["/users/x/library/caches/chrome".to_owned()]
+            ),
+            "a lowercase pattern matches the mixed-case path"
+        );
+        assert!(
+            clean_whitelist_matches(
+                "/users/x/library/caches/chrome".to_owned(),
+                vec!["/Users/x/Library/Caches/Chrome".to_owned()]
+            ),
+            "the folding works in both directions"
+        );
+        // A bracket pattern is compared exactly (Mole keeps it unfolded).
+        assert!(
+            clean_whitelist_matches(
+                "/Users/x/Foo".to_owned(),
+                vec!["/Users/x/[Ff]oo".to_owned()]
+            ),
+            "the bracket class covers Foo"
+        );
+        assert!(
+            clean_whitelist_matches(
+                "/Users/x/foo".to_owned(),
+                vec!["/Users/x/[Ff]oo".to_owned()]
+            ),
+            "the bracket class covers foo"
+        );
+        assert!(
+            !clean_whitelist_matches(
+                "/Users/x/FOO".to_owned(),
+                vec!["/Users/x/[Ff]oo".to_owned()]
+            ),
+            "the bracket pattern is case-sensitive: FOO is outside [Ff]oo"
+        );
+        // Cyrillic does not fold: APFS would, the matcher does not.
+        assert!(
+            !clean_whitelist_matches(
+                "/Users/x/Ёлка".to_owned(),
+                vec!["/Users/x/ёлка".to_owned()]
+            ),
+            "non-ASCII letters are not folded (documented divergence)"
+        );
+    }
+
+    /// Bracket classes: ranges, negation and the leading-`]` rule.
+    #[test]
+    fn whitelist_matcher_bracket_classes() {
+        assert!(
+            clean_whitelist_matches(
+                "/Users/x/backup1".to_owned(),
+                vec!["/Users/x/backup[0-9]".to_owned()]
+            ),
+            "a range matches"
+        );
+        assert!(
+            !clean_whitelist_matches(
+                "/Users/x/backupX".to_owned(),
+                vec!["/Users/x/backup[0-9]".to_owned()]
+            ),
+            "the range excludes the rest"
+        );
+        assert!(
+            clean_whitelist_matches(
+                "/Users/x/bar".to_owned(),
+                vec!["/Users/x/[!x]ar".to_owned()]
+            ),
+            "the negated class matches what it excludes"
+        );
+        assert!(
+            !clean_whitelist_matches(
+                "/Users/x/xar".to_owned(),
+                vec!["/Users/x/[!x]ar".to_owned()]
+            ),
+            "the negation excludes its member"
+        );
+        assert!(
+            clean_whitelist_matches(
+                "/Users/x/]".to_owned(),
+                vec!["/Users/x/[]]".to_owned()]
+            ),
+            "a ] in the first member position is a literal member"
+        );
+    }
+
+    /// Empty and invalid inputs: no crash, no false match.
+    #[test]
+    fn whitelist_matcher_empty_and_invalid_inputs() {
+        assert!(
+            !clean_whitelist_matches(String::new(), vec!["/Users/x".to_owned()]),
+            "an empty path matches nothing"
+        );
+        assert!(
+            !clean_whitelist_matches("/Users/x".to_owned(), Vec::new()),
+            "an empty pattern list matches nothing"
+        );
+        assert!(
+            !clean_whitelist_matches(
+                "/Users/x".to_owned(),
+                vec![String::new(), "  ".to_owned()]
+            ),
+            "empty and whitespace entries are skipped"
+        );
+        assert!(
+            !clean_whitelist_matches(
+                "/Users/x/Foo".to_owned(),
+                vec!["/Users/x/..".to_owned()]
+            ),
+            "the loader drops .. rows: they never protect"
+        );
+        assert!(
+            !clean_whitelist_matches(
+                "/Users/x/Foo".to_owned(),
+                vec!["/Users/x/Foo\nBar".to_owned()]
+            ),
+            "a control character makes Mole drop the row"
+        );
+        assert!(
+            !clean_whitelist_matches(
+                "/Users/x/Foo".to_owned(),
+                vec!["Users/x/Foo".to_owned()]
+            ),
+            "a relative pattern never matches an absolute path"
+        );
+        assert!(
+            !clean_whitelist_matches(
+                "relative/path".to_owned(),
+                vec!["/Users/x/Foo".to_owned()]
+            ),
+            "an absolute pattern never matches a relative path"
+        );
+        // The documented edge: "/" normalizes to nothing and Mole protects it
+        // with any absolute pattern.
+        assert!(
+            clean_whitelist_matches("/".to_owned(), vec!["/Users/x".to_owned()]),
+            "an all-slash path matches any absolute pattern (Mole's rule)"
+        );
+        // A "~/…" pattern is compared literally: the caller expands it.
+        assert!(
+            !clean_whitelist_matches(
+                "/Users/x/Library/Caches/foo".to_owned(),
+                vec!["~/Library/Caches/foo".to_owned()]
+            ),
+            "~/… is not expanded here (documented divergence)"
+        );
+        // Normalization: redundant separators and the trailing slash fold.
+        assert!(
+            clean_whitelist_matches(
+                "/Users/x//Library/Caches/foo/".to_owned(),
+                vec!["/Users/x/Library/Caches/foo".to_owned()]
+            ),
+            "redundant separators and the trailing slash are normalized"
+        );
+    }
+
+    // -----------------------------------------------------------------------
+    // The apply exclusions (the checkboxes and the shield buttons)
+    // -----------------------------------------------------------------------
+
+    /// A stub Mole for the exclusion tests: the dry run produces a fresh
+    /// target list with one item under `$HOME`; the apply branch records the
+    /// whitelist file exactly as the CLI sees it (the exclusion block must be
+    /// in place while Mole runs), touches the marker and prints a complete
+    /// summary.
+    fn exclusion_stub(dir: &Path, name: &str, marker: &Path, capture: &Path) -> String {
+        let marker_str = marker.to_string_lossy().into_owned();
+        let capture_str = capture.to_string_lossy().into_owned();
+        write_script(
+            dir,
+            name,
+            &format!(
+                r#"if [ "$1" = "clean" ] && [ "$2" = "--dry-run" ]; then
+    mkdir -p "$HOME/.config/mole"
+    printf '=== Caches ===\n%s/Library/Caches/example  # 4KB\n' "$HOME" > "$HOME/.config/mole/clean-list.txt"
+    printf 'Dry Run Mode, Preview only, no deletions\n'
+else
+    printf '%s' invoked > "{marker}"
+    cp "$HOME/.config/mole/whitelist" "{capture}" 2>/dev/null || true
+    printf '=====\nCleanup complete\nRemoved: 1.2GB · 42 items\n'
+fi"#,
+                marker = marker_str,
+                capture = capture_str,
+            ),
+        )
+    }
+
+    /// The scratch home with a seeded whitelist file shared by the exclusion
+    /// tests: `(home, whitelist path)`.
+    fn exclusion_home(dir: &Path, original: &str) -> (PathBuf, PathBuf) {
+        let home = dir.join("home");
+        let mole = home.join(".config/mole");
+        fs::create_dir_all(&mole).expect("mole dir");
+        let whitelist = mole.join("whitelist");
+        fs::write(&whitelist, original).expect("seed whitelist");
+        (home, whitelist)
+    }
+
+    /// The exclusion block: written into the whitelist while the CLI runs
+    /// (Mole's own loader reads it there), appended to the untouched original
+    /// bytes, and removed byte for byte after the run — comments and order
+    /// survive.
+    #[cfg(feature = "destructive-clean")]
+    #[tokio::test]
+    async fn apply_writes_and_restores_the_exclusion_block() {
+        let dir = scratch("exclusion-block");
+        let original = "# Mole Whitelist\n# keep me\n\nFINDER_METADATA\n/Users/x/Library/Caches/example\n";
+        let (home, whitelist) = exclusion_home(&dir, original);
+        let marker = dir.join("marker");
+        let capture = dir.join("whitelist-during-apply");
+        let script = exclusion_stub(&dir, "excl-mo", &marker, &capture);
+        let home_str = home.to_string_lossy().into_owned();
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        unsafe { std::env::set_var("MOLE_GUI_CLEAN_APPLY", "1") };
+
+        let scanner = CleanScanner::new();
+        let preview = scanner
+            .scan(script.clone(), home_str.clone())
+            .await
+            .expect("the preview runs");
+        let item = format!("{}/Library/Caches/example", home_str);
+        assert_eq!(preview.categories[0].items[0].path, item);
+
+        let data = scanner
+            .apply(
+                script.clone(),
+                home_str.clone(),
+                false,
+                preview.preview_token,
+                vec![item.clone()],
+            )
+            .await
+            .expect("the apply with an exclusion runs");
+        assert_eq!(data.status, CleanApplyStatus::Complete);
+        assert!(marker.exists(), "the stub — not the real Mole — ran");
+
+        // While the CLI ran, the file held the untouched original bytes plus
+        // one marked block carrying the exclusion.
+        let during = fs::read_to_string(&capture).expect("captured whitelist");
+        assert!(
+            during.starts_with(original),
+            "the original bytes keep their place: {during:?}"
+        );
+        assert!(
+            during.contains(EXCLUSION_BLOCK_OPEN),
+            "the block opens: {during:?}"
+        );
+        assert!(
+            during.contains(&format!("# >>> mole-gui exclusions {}", std::process::id())),
+            "the block label carries the writing pid: {during:?}"
+        );
+        assert!(
+            during.contains(&format!("\n{item}\n")),
+            "the exclusion path is a block row: {during:?}"
+        );
+        assert!(during.contains(EXCLUSION_BLOCK_CLOSE), "the block closes");
+        // After the run the file is the original, byte for byte.
+        assert_eq!(
+            fs::read_to_string(&whitelist).expect("text"),
+            original,
+            "the file is restored byte for byte"
+        );
+
+        unsafe { std::env::remove_var("MOLE_GUI_CLEAN_APPLY") };
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// An exclusion under a preview item is part of the preview: it passes
+    /// validation, reaches the block standardized, and Mole's ancestor rule
+    /// protects the item itself.
+    #[cfg(feature = "destructive-clean")]
+    #[tokio::test]
+    async fn apply_accepts_an_exclusion_under_a_preview_item() {
+        let dir = scratch("exclusion-nested");
+        let original = "# header\nFINDER_METADATA\n";
+        let (home, whitelist) = exclusion_home(&dir, original);
+        let marker = dir.join("marker");
+        let capture = dir.join("capture-nested");
+        let script = exclusion_stub(&dir, "nested-mo", &marker, &capture);
+        let home_str = home.to_string_lossy().into_owned();
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        unsafe { std::env::set_var("MOLE_GUI_CLEAN_APPLY", "1") };
+
+        let scanner = CleanScanner::new();
+        let preview = scanner
+            .scan(script.clone(), home_str.clone())
+            .await
+            .expect("the preview runs");
+        let nested = format!("{}/Library/Caches/example/Nested/file.txt", home_str);
+
+        let data = scanner
+            .apply(
+                script.clone(),
+                home_str.clone(),
+                false,
+                preview.preview_token,
+                vec![nested.clone()],
+            )
+            .await
+            .expect("the apply with a nested exclusion runs");
+        assert_eq!(data.status, CleanApplyStatus::Complete);
+        let during = fs::read_to_string(&capture).expect("captured whitelist");
+        assert!(
+            during.contains(&format!("\n{nested}\n")),
+            "the standardized exclusion is a block row: {during:?}"
+        );
+        assert_eq!(
+            fs::read_to_string(&whitelist).expect("text"),
+            original,
+            "the file is restored byte for byte"
+        );
+
+        unsafe { std::env::remove_var("MOLE_GUI_CLEAN_APPLY") };
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Empty exclusions never touch the whitelist file: the CLI sees it
+    /// exactly as it was, and the file does not change.
+    #[cfg(feature = "destructive-clean")]
+    #[tokio::test]
+    async fn apply_without_exclusions_never_touches_the_whitelist() {
+        let dir = scratch("exclusion-none");
+        let original = "# header\nFINDER_METADATA\n";
+        let (home, whitelist) = exclusion_home(&dir, original);
+        let marker = dir.join("marker");
+        let capture = dir.join("capture-none");
+        let script = exclusion_stub(&dir, "none-mo", &marker, &capture);
+        let home_str = home.to_string_lossy().into_owned();
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        unsafe { std::env::set_var("MOLE_GUI_CLEAN_APPLY", "1") };
+
+        let scanner = CleanScanner::new();
+        let preview = scanner
+            .scan(script.clone(), home_str.clone())
+            .await
+            .expect("the preview runs");
+
+        let data = scanner
+            .apply(
+                script.clone(),
+                home_str.clone(),
+                false,
+                preview.preview_token,
+                Vec::new(),
+            )
+            .await
+            .expect("the apply runs");
+        assert_eq!(data.status, CleanApplyStatus::Complete);
+        assert_eq!(
+            fs::read_to_string(&capture).expect("captured whitelist"),
+            original,
+            "the CLI saw the file untouched"
+        );
+        assert_eq!(
+            fs::read_to_string(&whitelist).expect("text"),
+            original,
+            "the file did not change"
+        );
+
+        unsafe { std::env::remove_var("MOLE_GUI_CLEAN_APPLY") };
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The guard restores on the error outcomes too: a failed CLI run (the
+    /// report comes back as data) and a launch failure (a typed error) both
+    /// leave the file byte for byte as it was — with the block in place for
+    /// the CLI in the first case.
+    #[cfg(feature = "destructive-clean")]
+    #[tokio::test]
+    async fn apply_restores_the_block_on_error_outcomes() {
+        let dir = scratch("exclusion-fail");
+        let original = "# header\nFINDER_METADATA\n";
+        let (home, whitelist) = exclusion_home(&dir, original);
+        let capture = dir.join("capture-fail");
+        let script = write_script(
+            &dir,
+            "fail-mo",
+            &format!(
+                r#"if [ "$1" = "clean" ] && [ "$2" = "--dry-run" ]; then
+    mkdir -p "$HOME/.config/mole"
+    printf '=== Caches ===\n%s/Library/Caches/example  # 4KB\n' "$HOME" > "$HOME/.config/mole/clean-list.txt"
+    printf 'Dry Run Mode\n'
+else
+    cp "$HOME/.config/mole/whitelist" "{capture}" 2>/dev/null || true
+    printf 'boom\n' >&2
+    exit 3
+fi"#,
+                capture = capture.to_string_lossy(),
+            ),
+        );
+        let home_str = home.to_string_lossy().into_owned();
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        unsafe { std::env::set_var("MOLE_GUI_CLEAN_APPLY", "1") };
+
+        let scanner = CleanScanner::new();
+        let preview = scanner
+            .scan(script.clone(), home_str.clone())
+            .await
+            .expect("the preview runs");
+        let item = format!("{}/Library/Caches/example", home_str);
+
+        // (a) The CLI fails: the report carries the failure, the block was
+        // in place for it, the file is restored.
+        let data = scanner
+            .apply(
+                script.clone(),
+                home_str.clone(),
+                false,
+                preview.preview_token,
+                vec![item.clone()],
+            )
+            .await
+            .expect("the apply returns its report");
+        assert_eq!(data.status, CleanApplyStatus::Failed);
+        assert!(
+            fs::read_to_string(&capture)
+                .expect("captured")
+                .contains(EXCLUSION_BLOCK_OPEN),
+            "the block was in place for the CLI"
+        );
+        assert_eq!(
+            fs::read_to_string(&whitelist).expect("text"),
+            original,
+            "restored after the failed run"
+        );
+
+        // (b) The executable is gone: the spawn fails with a typed error and
+        // the guard still restores.
+        let preview = scanner
+            .scan(script.clone(), home_str.clone())
+            .await
+            .expect("a fresh preview");
+        let missing = dir.join("no-such-mo").to_string_lossy().into_owned();
+        match scanner
+            .apply(missing, home_str.clone(), false, preview.preview_token, vec![item])
+            .await
+        {
+            Err(MoleError::NotFound) => {}
+            other => panic!("expected NotFound, got {other:?}"),
+        }
+        assert_eq!(
+            fs::read_to_string(&whitelist).expect("text"),
+            original,
+            "restored after the launch failure"
+        );
+
+        unsafe { std::env::remove_var("MOLE_GUI_CLEAN_APPLY") };
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Cancellation during the run restores the block too: the partial
+    /// report comes back as data with the cancelled status.
+    #[cfg(feature = "destructive-clean")]
+    #[tokio::test]
+    async fn apply_restores_the_block_on_cancellation() {
+        let dir = scratch("exclusion-cancel");
+        let original = "# header\nFINDER_METADATA\n";
+        let (home, whitelist) = exclusion_home(&dir, original);
+        let pid_file = dir.join("pid");
+        let capture = dir.join("capture-cancel");
+        let script = write_script(
+            &dir,
+            "slow-mo",
+            &format!(
+                r#"if [ "$1" = "clean" ] && [ "$2" = "--dry-run" ]; then
+    mkdir -p "$HOME/.config/mole"
+    printf '=== Caches ===\n%s/Library/Caches/example  # 4KB\n' "$HOME" > "$HOME/.config/mole/clean-list.txt"
+    printf 'Dry Run Mode\n'
+else
+    cp "$HOME/.config/mole/whitelist" "{capture}" 2>/dev/null || true
+    printf '%s' "$$" > "{pid}"
+    exec /bin/sleep 30
+fi"#,
+                capture = capture.to_string_lossy(),
+                pid = pid_file.to_string_lossy(),
+            ),
+        );
+        let home_str = home.to_string_lossy().into_owned();
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        unsafe { std::env::set_var("MOLE_GUI_CLEAN_APPLY", "1") };
+
+        let scanner = CleanScanner::new();
+        let preview = scanner
+            .scan(script.clone(), home_str.clone())
+            .await
+            .expect("the preview runs");
+        let item = format!("{}/Library/Caches/example", home_str);
+
+        let task_scanner = scanner.clone();
+        let task = tokio::spawn(async move {
+            task_scanner
+                .apply(script, home_str, false, preview.preview_token, vec![item])
+                .await
+        });
+
+        // Wait until the child started, then cancel it.
+        while !pid_file.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        scanner.cancel();
+        let data = task
+            .await
+            .expect("join")
+            .expect("the cancelled apply returns its report");
+        assert_eq!(data.status, CleanApplyStatus::Cancelled);
+        assert!(
+            fs::read_to_string(&capture)
+                .expect("captured")
+                .contains(EXCLUSION_BLOCK_OPEN),
+            "the block was in place for the CLI"
+        );
+        assert_eq!(
+            fs::read_to_string(&whitelist).expect("text"),
+            original,
+            "restored after the cancellation"
+        );
+
+        unsafe { std::env::remove_var("MOLE_GUI_CLEAN_APPLY") };
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A foreign exclusion is refused before the token is spent, before the
+    /// whitelist file is touched and before anything spawns — with the gate
+    /// closed as well (the validation precedes it, so the specific complaint
+    /// survives a blocked apply).
+    #[tokio::test]
+    async fn apply_rejects_a_foreign_exclusion_without_spawning() {
+        let dir = scratch("exclusion-foreign");
+        let home = dir.join("home");
+        fs::create_dir_all(&home).expect("home dir");
+        let marker = dir.join("marker");
+        let (script, _argv_file) = apply_stub(&dir, "foreign-mo", &marker);
+        let home_str = home.to_string_lossy().into_owned();
+        let whitelist = home.join(".config/mole/whitelist");
+        fs::create_dir_all(whitelist.parent().expect("parent")).expect("parents");
+        fs::write(&whitelist, "# header\nFINDER_METADATA\n").expect("seed");
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        unsafe { std::env::remove_var("MOLE_GUI_CLEAN_APPLY") };
+
+        let scanner = CleanScanner::new();
+        let preview = scanner
+            .scan(script.clone(), home_str.clone())
+            .await
+            .expect("the preview runs");
+        match scanner
+            .apply(
+                script.clone(),
+                home_str.clone(),
+                false,
+                preview.preview_token.clone(),
+                vec!["/somewhere/else".to_owned()],
+            )
+            .await
+        {
+            Err(MoleError::ExclusionNotInPreview { path }) => assert_eq!(path, "/somewhere/else"),
+            other => panic!("expected ExclusionNotInPreview, got {other:?}"),
+        }
+        assert!(!marker.exists(), "the refused exclusion never spawns");
+        assert_eq!(
+            fs::read_to_string(&whitelist).expect("text"),
+            "# header\nFINDER_METADATA\n",
+            "the refused apply never touches the whitelist file"
+        );
+        // The token survived the refusal: the next apply with a valid (empty)
+        // exclusion list reaches the closed gate.
+        match scanner
+            .apply(script, home_str, false, preview.preview_token, Vec::new())
+            .await
+        {
+            Err(MoleError::ApplyDisabled) => {}
+            other => panic!("expected ApplyDisabled (the gate, not the token), got {other:?}"),
+        }
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// Malformed exclusions (empty, whitespace, relative, multi-line) are
+    /// `InvalidPath` with a detail — before anything spawns.
+    #[tokio::test]
+    async fn apply_rejects_malformed_exclusions() {
+        let dir = scratch("exclusion-malformed");
+        let home = dir.join("home");
+        fs::create_dir_all(&home).expect("home dir");
+        let marker = dir.join("marker");
+        let (script, _argv_file) = apply_stub(&dir, "malformed-mo", &marker);
+        let home_str = home.to_string_lossy().into_owned();
+
+        let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
+        unsafe { std::env::remove_var("MOLE_GUI_CLEAN_APPLY") };
+
+        let scanner = CleanScanner::new();
+        let preview = scanner
+            .scan(script.clone(), home_str.clone())
+            .await
+            .expect("the preview runs");
+        for bad in [
+            String::new(),
+            "  ".to_owned(),
+            "relative/path".to_owned(),
+            "/Users/x/Foo\nBar".to_owned(),
+        ] {
+            match scanner
+                .apply(
+                    script.clone(),
+                    home_str.clone(),
+                    false,
+                    preview.preview_token.clone(),
+                    vec![bad.clone()],
+                )
+                .await
+            {
+                Err(MoleError::InvalidPath { detail }) => {
+                    assert!(!detail.is_empty(), "the refusal carries a detail for {bad:?}");
+                }
+                other => panic!("expected InvalidPath for {bad:?}, got {other:?}"),
+            }
+        }
+        assert!(!marker.exists(), "the refusals never spawn");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A marked block whose owner process is gone is removed by the next
+    /// whitelist read (the crash cleanup); a block of a live process survives
+    /// untouched, and a truncated block is pruned as well.
+    #[test]
+    fn read_whitelist_prunes_stale_exclusion_blocks() {
+        let dir = scratch("prune-blocks");
+        let file = dir.join("whitelist");
+        let file_str = file.to_string_lossy().into_owned();
+
+        // A dead pid: spawn a child, let it exit, reap it.
+        let dead_pid = {
+            let mut child = std::process::Command::new("/bin/sh")
+                .arg("-c")
+                .arg("exit 0")
+                .spawn()
+                .expect("child");
+            let pid = child.id() as i32;
+            child.wait().expect("reap");
+            pid
+        };
+        let dead_label = format!("{dead_pid}-1700000000000000000-0");
+
+        fs::write(
+            &file,
+            format!(
+                "# header\n{open}{dead_label}\n/ghost/path\n{close}{dead_label}\nFINDER_METADATA\n/Users/x/keep\n",
+                open = EXCLUSION_BLOCK_OPEN,
+                close = EXCLUSION_BLOCK_CLOSE,
+            ),
+        )
+        .expect("seed");
+        let patterns = read_whitelist(file_str.clone()).expect("read");
+        assert_eq!(
+            patterns,
+            vec!["FINDER_METADATA".to_owned(), "/Users/x/keep".to_owned()],
+            "the ghost block's rows are not active patterns"
+        );
+        assert_eq!(
+            fs::read_to_string(&file).expect("text"),
+            "# header\nFINDER_METADATA\n/Users/x/keep\n",
+            "the stale block is gone and the rest is byte-identical"
+        );
+
+        // A block of a live process (this one) survives the read untouched.
+        let live_label = format!("{}-1700000000000000001-0", std::process::id());
+        let live_text = format!(
+            "# header\n{open}{live_label}\n/Users/x/live\n{close}{live_label}\nFINDER_METADATA\n",
+            open = EXCLUSION_BLOCK_OPEN,
+            close = EXCLUSION_BLOCK_CLOSE,
+        );
+        fs::write(&file, &live_text).expect("seed live");
+        let patterns = read_whitelist(file_str.clone()).expect("read");
+        assert_eq!(
+            patterns,
+            vec!["/Users/x/live".to_owned(), "FINDER_METADATA".to_owned()],
+            "the live block's rows are active patterns"
+        );
+        assert_eq!(
+            fs::read_to_string(&file).expect("text"),
+            live_text,
+            "the live block is kept byte for byte"
+        );
+
+        // A truncated block (the crash cut it short) is pruned too.
+        fs::write(
+            &file,
+            format!(
+                "# header\nFINDER_METADATA\n{open}{dead_label}\n/ghost/path\n",
+                open = EXCLUSION_BLOCK_OPEN,
+            ),
+        )
+        .expect("seed truncated");
+        let patterns = read_whitelist(file_str.clone()).expect("read");
+        assert_eq!(patterns, vec!["FINDER_METADATA".to_owned()]);
+        assert_eq!(
+            fs::read_to_string(&file).expect("text"),
+            "# header\nFINDER_METADATA\n",
+            "the truncated block is gone"
+        );
         let _ = fs::remove_dir_all(&dir);
     }
 }

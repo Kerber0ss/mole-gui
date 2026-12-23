@@ -182,6 +182,12 @@
 "clean.exclusionsInvalid" = "The pattern was rejected: %@";
 "clean.exclusionsDuplicate" = "This pattern is already in the whitelist.";
 "clean.builtinPattern" = "Built-in";
+"clean.checkboxHint" = "Exclude this item from the next run without rescanning.";
+"clean.statusProtected" = "In whitelist";
+"clean.statusExcluded" = "Excluded from this run";
+"clean.excludedSummary" = "Excluded: %1$@ · %2$d items";
+"clean.excludedNoRescan" = "No rescan needed — the selection travels with the apply.";
+"clean.confirmExcluded" = "The unticked items are excluded from this run only: the apply protects them through a temporary whitelist block that is removed afterwards.";
 "clean.cliOutput" = "CLI output";
 "clean.confirmNote" = "Mole removes the confirmed items itself, irreversibly (rm -rf): there is no undo and no copy in the Trash — and the run may empty ~/.Trash. The Mole whitelist is the only protection of paths. Applying rescans from scratch, so the exact set may differ slightly from this preview.";
 "clean.apply.gateNote" = "Applying is unavailable: the real Mole apply is behind the release gate (the destructive-clean build feature plus the MOLE_GUI_CLEAN_APPLY token).";

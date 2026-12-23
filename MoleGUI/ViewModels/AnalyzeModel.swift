@@ -571,7 +571,7 @@ final class AnalyzeModel: ObservableObject {
         case .Launch(let detail):
             return .launch(detail)
         case .RelativePath, .Cancelled, .MissingVersion, .Storage,
-             .ApplyDisabled, .StalePreview:
+             .ApplyDisabled, .StalePreview, .ExclusionNotInPreview:
             return .generic
         }
     }

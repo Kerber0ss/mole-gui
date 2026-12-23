@@ -1,0 +1,77 @@
+# Whitelist matcher parity fixture — Mole 1.77.0.
+# Columns: path|pattern|expected — one (path, [pattern]) pair per line.
+#
+# Provenance: the raw `is_path_whitelisted` verdict of the real Mole
+# (libexec/lib/core/app_protection.sh, 1.77.0), captured by the harness in
+# build/whitelist-matrix.sh (gitignored), adjusted for Mole's whitelist
+# loader (load_mole_whitelist in lib/core/base.sh), whose dropped rows the
+# matcher also skips: `//` rows, `..` rows, control characters, and the
+# protected system roots (/System, /bin, /sbin, /usr/bin, /usr/sbin, /etc,
+# /var/db) with their subtrees — those rows carry `no` even though the raw
+# matcher would match them.
+#
+# The `~`/`$HOME` expansion is the loader's job and a documented divergence
+# of the matcher: a `~/…` row stays `no` (callers expand it before calling).
+#
+# The Rust check is core/tests/matrix_parity.rs; every row must pass.
+/Users/x/Library/Caches/Foo|/Users/x/Library/Caches/Foo|match
+/Users/x/Library/Caches/Foo/Bar|/Users/x/Library/Caches/Foo|match
+/Users/x/Library/Caches/Foo|/Users/x/Library/Caches/Foo/Bar|match
+/Users/x/Library/Caches/Foobar|/Users/x/Library/Caches/Foo|no
+/Users/x/Library/Caches/Foo/Bar|/Users/x/Library/Caches/Fo|no
+/Users/x|/Users/x/Library/Caches/Foo|match
+/|/Users/x|match
+/Users/x/|/Users/x|match
+/Users//x/Library|/Users/x/Library|match
+/Users/x/Library|/Users//x/Library|no
+/Users/x/Library/Caches/Chrome|/Users/x/Library/Caches/*|match
+/Users/x/Library/Caches/Chrome/Nested|/Users/x/Library/Caches/*|match
+/Users/x/Library/Logs/Chrome|/Users/x/Library/Caches/*|no
+/Users/x/Library/Caches|/Users/x/Library/Caches/*|match
+/Users/x/a/b|/Users/x/*|match
+/Users/x/a/b|/Users/x/*b|no
+/Users/x/a/b/Cache|/Users/x/**/Cache|match
+/Users/x/Cache|/Users/x/**/Cache|match
+/Users/x/a/b|/Users/x/**|match
+/Users/x/a/b/c|/Users/x/**|match
+/Users/x/a/b/c|/a/**|no
+/Users/x|/Users/x/Library/Caches/*|match
+/Users/x/Foo1|/Users/x/Foo?|match
+/Users/x/Foo12|/Users/x/Foo?|no
+/Users/x/Foo|/Users/x/[Ff]oo|match
+/Users/x/foo|/Users/x/[Ff]oo|match
+/Users/x/FOO|/Users/x/[Ff]oo|no
+/Users/x/backup1|/Users/x/backup[0-9]|match
+/Users/x/backupX|/Users/x/backup[0-9]|no
+/Users/x/bar|/Users/x/[!x]ar|match
+/Users/x/xar|/Users/x/[!x]ar|no
+/Users/x/]|/Users/x/[]]|match
+/a/x/c|/a/**/c|match
+/a/c|/a/**/c|match
+/a/b|/a/**/c|no
+/a/b/c|/**/c|match
+/users/x/library/caches/chrome|/Users/x/Library/Caches/Chrome|match
+/Users/x/Library/Caches/Chrome|/users/x/library/caches/chrome|match
+/Users/x/Ёлка|/Users/x/ёлка|no
+/Users/x/ELKA|/Users/x/elka|match
+/Users/x/.gradle/caches/foo|/Users/x/.gradle/caches/*|match
+/Users/x/.gradle/caches|/Users/x/.gradle/caches/*|match
+/Users/x/Library/Caches/camoufoxX|/Users/x/Library/Caches/camoufox*|match
+/Users/x/Library/Caches/JetBrainsX|/Users/x/Library/Caches/JetBrains*|match
+/Users/x/Library/Caches/Google/Chrome|/Users/x/Library/Caches/Google/*|match
+/Users/x/Mobile Documents/foo|/Users/x/Mobile Documents*|match
+/opt/homebrew/Cellar/mole/1.77.0/libexec/lib|/opt/homebrew|match
+/opt/homebrew/Cellar/mole|/opt/homebrew/Cellar/mole/1.77.0|match
+/Users/x/keep*|/Users/x/keep\*|match
+/Users/x/keepXa|/Users/x/keep\*|no
+/System/Library/Caches/x|/System|no
+/etc/hosts|/etc|no
+/var/db/x|/var/db|no
+/Users/x/Foo|/Users/x/..|no
+/Users/x//Foo|/Users/x/Foo|match
+/Users/x||no
+/|/|no
+//|/Users/x|match
+/Users/x/Foo|/Users/x/Foo/|match
+/Users/x/Foo/|/Users/x/Foo|match
+/Users/x/Library/Caches/foo|~/Library/Caches/foo|no
