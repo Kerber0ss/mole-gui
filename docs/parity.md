@@ -1,11 +1,13 @@
 # Mole CLI 1.77.0 ↔ Mole GUI — аудит паритета
 
 Дата: 2026-12-22. CLI: Homebrew Mole 1.77.0 (`/opt/homebrew/bin/mo`), macOS 27.3, arm64.
-Репозиторий: `main` @ `4be0378` плюс незакоммиченная реализация этапа 08 (Optimize) в рабочем дереве —
-`core/src/optimize.rs`, `MoleGUI/ViewModels/OptimizeModel.swift`, `MoleGUI/Views/OptimizeView.swift`,
-`tests/OptimizeCheck.swift`, правки `RootView/SectionViews/AppModel/lib.rs/build.sh/Localizable.strings`.
-HANDOFF.md отстал от репозитория: этап 08 в нём «не начат», но в рабочем дереве реализован и зелёный
-(`cargo test --locked` — 66 passed; `./scripts/build.sh --check` — exit 0, включая `optimize-check`).
+Репозиторий: `main` @ `f2d5995` (этапы 01–08 закоммичены, рабочее дерево чистое).
+Этап 08 (Optimize) — `core/src/optimize.rs`, `OptimizeModel`/`OptimizeView`, `tests/OptimizeCheck.swift`;
+`cargo test --locked` — 66 passed; `./scripts/build.sh --check` — exit 0, включая `optimize-check`.
+
+Решение 2026-12-22 (после аудита): Clean переводится на полный паритет — применение выполняет
+сам `mo clean`, GUI собственного удаления не делает (план — `PLAN.md` 06.1). Описанное ниже
+поведение GUI Clean фиксирует состояние на момент аудита.
 
 Метод: только чтение — `mo --help` и `--help` каждой команды, разбор `libexec`-скриптов
 (`/opt/homebrew/Cellar/mole/1.77.0/libexec`: роутер `mole`, `bin/*.sh`, `lib/**/*.sh`, Go-бинарники
@@ -219,7 +221,7 @@ install.sh-путь (может запросить sudo). Для nightly-уст�
 
 Экраны GUI (рабочее дерево): «Clean» = `CleanView`/`CleanModel` + `core/src/clean.rs`;
 «Apps» = `AppsView`/`AppsModel` + `apps.rs`; «Optimize» = `OptimizeView`/`OptimizeModel` + `optimize.rs`
-(этап 08, рабочее дерево, не закоммичен); «Analyze» = `AnalyzeView`/`AnalyzeModel` + `analyze.rs`;
+(этап 08, закоммичен); «Analyze» = `AnalyzeView`/`AnalyzeModel` + `analyze.rs`;
 «Status» = `StatusView` + `StatusMonitorModel` + `monitor.rs` (+ меню-бар `MenuBarView`);
 «История» = `HistoryView`/`HistoryModel` + `history.rs` (SQLite); «Настройки» = `SettingsView`;
 обнаружение CLI = `MoleCLI`/`MoleProbeModel` (`lib.rs`, `--version`).
@@ -231,7 +233,7 @@ install.sh-путь (может запросить sudo). Для nightly-уст�
 | `--debug` (глобальный флаг) | — | нет | опционально: проброс `--debug`/`MO_DEBUG` и показ диагностики в raw-output disclosure | новый fixture-тест в чеке раздела |
 | `sudo mo …` (отказ root) | GUI никогда не запускает sudo; права запрашивает сам Mole | есть (обработано моделью) | — | код: сканеры собирают argv без sudo |
 | `mo clean --dry-run` | «Clean»: категории, пути, размеры, итог; баннер устаревшего списка (`listFresh=false`) | есть | — | `CleanCheck` (`build.sh --check`, `--live`); fixture `clean.stdout.txt` |
-| `mo clean` (apply) | «Clean»: подтверждение → перенос в Корзину по элементам | частично (решение) | GUI применяет только `FileManager.trashItem`; системные кэши (sudo) показываются, но не выполняются; категория «опорожнить Корзину» не воспроизводится — задокументировать в README или добавить отдельное действие | `CleanCheck`: реальный перенос temp-файлов, защита Корзины/защищённых корней; ручной прогон |
+| `mo clean` (apply) | «Clean»: подтверждение → перенос в Корзину по элементам (v1, переделывается) | частично; решение: полный паритет (`PLAN.md` 06.1) | заменить собственное удаление на один вызов `mo clean`: sudo через системный диалог на pty (Touch ID/пароль), системные кэши и категория «Trash» выполняются CLI, подтверждение о безвозвратности, отчёт/история из сводки CLI | `CleanCheck` на stub-`mo` (форматы apply, отказ, отмена, scope); живой apply — вручную |
 | `mo clean --external PATH` | — | нет | новый сценарий: выбор внешнего тома, валидация цели, те же правила безопасности | новый чек + ручной прогон на реальном томе |
 | `mo clean --whitelist` | «Clean»: protect/unprotect по шаблону (атомарная запись, комментарии/дубли сохраняются) | есть (GUI правит файл напрямую; интерактивный редактор CLI не воспроизводится — сознательно) | — | `CleanCheck`: protect/unprotect на реальном файле |
 | `mo clean --select/--categories/--exclude` | — | н/д (CLI отклоняет, exit 1) | — | fixture `clean-select.stderr.txt` |
@@ -241,7 +243,7 @@ install.sh-путь (может запросить sudo). Для nightly-уст�
 | `mo uninstall --permanent` | — | нет (сознательное отклонение: безвозвратного удаления в GUI нет) | — | `AppsCheck` (правила безопасности), grep кода: `rm -rf` отсутствует |
 | `mo uninstall --whitelist` | — | н/д (CLI отклоняет) | — | help uninstall |
 | Homebrew Cask: apply через `brew uninstall --cask` | «Apps»: Cask — только предпросмотр (контроллер без apply-handler) | частично (сознательное: см. раздел 3.2) | решение: apply-handler через brew с подтверждением (необратим) либо оставить preview-only | `AppsCheck`: cask gate |
-| `mo optimize --dry-run` | «Optimize»: задачи `➤`, иконки по kind, заметки здоровья, сводка CLI отдельно, raw stdout | есть (этап 08 в рабочем дереве; проверка зелёная, не закоммичен) | закоммитить этап 08 по явному запросу; обновить чекбоксы PLAN.md | `OptimizeCheck` (`build.sh --check`), `cargo test`, `--live`; fixture `optimize.stdout.txt` |
+| `mo optimize --dry-run` | «Optimize»: задачи `➤`, иконки по kind, заметки здоровья, сводка CLI отдельно, raw stdout | есть (этап 08) | — | `OptimizeCheck` (`build.sh --check`), `cargo test`, `--live`; fixture `optimize.stdout.txt` |
 | `mo optimize` (apply) | «Optimize»: одно подтверждение → один вызов CLI, отчёт по классификации (heuristic), история `section=optimize` | есть | — | `OptimizeCheck`: apply classification, history; ручной apply на тестовой машине |
 | sudo в optimize (osascript-диалог Mole) | «Optimize»: подтверждение предупреждает — пароль запрашивает Mole, GUI не запускает sudo; отказ → sudo-задачи пропускаются | есть | — | `OptimizeCheck` (stub), ручной прогон |
 | `mo optimize --whitelist` (`whitelist_optimize`) | — | нет | редактор optimize-whitelist по образцу CleanModel (тот же атомарный паттерн) | новый чек по образцу `CleanCheck` whitelist |
@@ -280,12 +282,16 @@ CPU-алерты, `--debug`.
 - CLI apply: `clean`, `purge`, `installer` — необратимо (`safe_remove`/`mole_delete` при
   `MOLE_DELETE_MODE` по умолчанию `permanent`, то есть `rm -rf`). `uninstall` — Корзина по умолчанию
   (`MOLE_DELETE_MODE=trash`), `--permanent` отключает. `slim` — оригинал всегда в Корзину.
-- GUI: единственный путь удаления в Clean/Apps/Analyze — `FileManager.trashItem`; `rm -rf` в коде
+- GUI Apps и Analyze: единственный путь удаления — `FileManager.trashItem`; `rm -rf` в коде
   приложения нет. Перед переносом каждый объект перепроверяется по снимку preview (identity, тип,
   защищённые корни, Корзина, симлинк); отмена/ошибка проверки — пропуск, не безвозвратное удаление.
-- Последствия: место освобождается только после очистки Корзины; GUI не опорожняет Корзину (CLI-категория
-  «Trash» у Clean намеренно не воспроизводится, а содержимое Корзины защищено от Clean);
-  неизвестное TOCTOU-окно в микросекунды между перепроверкой и `trashItem` (задокументировано в PLAN).
+  Место освобождается после очистки Корзины; TOCTOU-окно в микросекунды между перепроверкой и
+  `trashItem` остаётся и задокументировано в PLAN.
+- GUI Clean: собственное удаление снимается (решение 2026-12-22). Apply выполняет `mo clean`,
+  то есть безвозвратное `rm -rf`, включая системные кэши при выданном admin-доступе и категорию
+  «Trash» (может опорожнить `~/.Trash`); отката и восстановления из Корзины нет, защита путей —
+  только whitelist Mole. v1 GUI (перенос в Корзину по элементам) была отклонением от CLI и
+  больше не поддерживается. План — `PLAN.md` 06.1.
 
 ### 3.2 Cask через brew
 
@@ -309,9 +315,10 @@ CPU-алерты, `--debug`.
 
 ### 3.4 Права и интерактивные гейты (дополнительно)
 
-- GUI никогда не запускает sudo: в Clean системные кэши показываются, но применяются только
-  пользовательские пути; в Optimize пароль запрашивает сам Mole (свой osascript-диалог), при отказе
-  sudo-задачи пропускаются, а не падают.
+- GUI не выполняет sudo-команды сам и не хранит пароль. Clean (план 06.1): GUI поднимает сессию
+  штатным диалогом `sudo -v` на собственном pty (Touch ID/пароль), дальше `mo clean` использует эту
+  сессию; при отказе системная секция пропускается самим CLI. Optimize: пароль запрашивает Mole
+  своим диалогом, при отказе sudo-задачи пропускаются, а не падают.
 - Не-TTY-гейты CLI (uninstall apply требует терминал; purge требует `--yes`; slim требует терминал для
   выбора) в GUI обходятся собственным workflow «предпросмотр → подтверждение → применение», поэтому
   эквивалентны по смыслу, но не по механизму.
