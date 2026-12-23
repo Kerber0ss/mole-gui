@@ -676,11 +676,13 @@ cancelled сохраняет подтверждённый itemCount, partial (т
 
 ### 10. Релизная сборка
 
-- [ ] Подготовить иконку, Release-сборку `.app` и образ `.dmg` для Apple Silicon.
-  Сборка и образ готовы (`scripts/release.sh`): `build/release/Mole GUI.app` 9.9 МБ
-  (arm64, `-O`, strip), `build/release/Mole-GUI-0.1.0.dmg` 3.8 МБ (UDZO, том с
-  приложением и ссылкой на /Applications). Иконки нет: `MoleGUI/Resources/AppIcon.icns`
-  отсутствует, бандл собирается без неё; скрипт сам подхватит файл, когда он появится.
+- [x] Подготовить иконку, Release-сборку `.app` и образ `.dmg` для Apple Silicon.
+  Иконка — мотив `gauge` (кольцо заполнения диска), генерируется
+  `scripts/make-icon.swift --motif gauge --install` в `MoleGUI/Resources/AppIcon.icns`
+  (10 размеров, 16–1024). Сборка и образ — `scripts/release.sh`:
+  `build/release/Mole GUI.app` 11 МБ (arm64, `-O`, strip, иконка в бандле,
+  `CFBundleIconFile`), `build/release/Mole-GUI-0.1.0.dmg` 4.9 МБ (UDZO, том с
+  приложением и ссылкой на /Applications).
 - [ ] Проверить установку из образа и запуск из Finder. Зафиксировать статус подписи и нотариального заверения.
   Подпись — ad-hoc (`codesign --verify --strict` — 0, `spctl --assess` — rejected:
   Developer ID и нотариата нет); содержимое DMG проверено через

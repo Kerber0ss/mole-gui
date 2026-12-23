@@ -69,9 +69,9 @@ GUI принимает любую непустую версию CLI: совме�
   `MoleGUI/App/Info.plist`.
 - Скрипты идемпотентны; релизный не трогает `build/Mole GUI.app` обычной
   сборки.
-- Если `MoleGUI/Resources/AppIcon.icns` существует, релиз кладёт иконку в
-  бандл и прописывает `CFBundleIconFile`; иначе сборка предупреждает и идёт
-  без иконки.
+- Иконка входит в бандл (`MoleGUI/Resources/AppIcon.icns`, `CFBundleIconFile`);
+  она генерируется скриптом `scripts/make-icon.swift` (мотив `gauge`, флаг
+  `--install`), так что пересобирается без внешних ассетов.
 
 ## Установка из DMG и Gatekeeper
 
