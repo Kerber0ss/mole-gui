@@ -139,32 +139,62 @@ async fn run_analyze(executable: &str, path: &str,
         .stdin(Stdio::null())
         .kill_on_drop(true);
 
+    // The analyzer's stdout goes to a regular file, never a pipe: `analyze-go`
+    // takes its slow per-entry path when stdout is a FIFO (a home scan ran
+    // 5+ minutes into a pipe and seconds into a file, measured 2026-12-24).
+    let out_path = scratch_path("out");
+    let err_path = scratch_path("err");
+    let out_file = std::fs::File::create(&out_path).map_err(launch_error)?;
+    let err_file = std::fs::File::create(&err_path).map_err(launch_error)?;
+    command
+        .stdout(Stdio::from(out_file))
+        .stderr(Stdio::from(err_file));
+
     let bound = if timeout_secs == 0 {
         SCAN_TIMEOUT_SECS
     } else {
         u64::from(timeout_secs)
     };
-    let output = timeout(Duration::from_secs(bound), command.output())
-        .await
-        .map_err(|_| MoleError::TimedOut)?
-        .map_err(launch_error)?;
+    let status = match timeout(Duration::from_secs(bound), command.status()).await {
+        Ok(result) => result.map_err(launch_error)?,
+        Err(_) => {
+            let _ = std::fs::remove_file(&out_path);
+            let _ = std::fs::remove_file(&err_path);
+            return Err(MoleError::TimedOut);
+        }
+    };
+    let stdout_bytes = std::fs::read(&out_path).unwrap_or_default();
+    let stderr_bytes = std::fs::read(&err_path).unwrap_or_default();
+    let _ = std::fs::remove_file(&out_path);
+    let _ = std::fs::remove_file(&err_path);
 
-    if !output.status.success() {
+    if !status.success() {
         // In multi-path mode Mole also prints a JSONL error object for the
         // failing path; prefer its detail over whatever stderr carries.
-        let stdout_text = String::from_utf8_lossy(&output.stdout);
+        let stdout_text = String::from_utf8_lossy(&stdout_bytes);
         return Err(MoleError::Failed {
-            status: output.status.to_string(),
-            detail: failure_detail(&stdout_text, &String::from_utf8_lossy(&output.stderr)),
+            status: status.to_string(),
+            detail: failure_detail(&stdout_text, &String::from_utf8_lossy(&stderr_bytes)),
         });
     }
 
     // The record is JSON: parse the bytes strictly instead of replacing
     // invalid UTF-8 with U+FFFD, which would corrupt names and paths.
-    let stdout_text = String::from_utf8(output.stdout).map_err(|error| MoleError::Parse {
+    let stdout_text = String::from_utf8(stdout_bytes).map_err(|error| MoleError::Parse {
         detail: format!("Mole returned invalid UTF-8 on stdout: {error}"),
     })?;
     parse_analyze_output(&stdout_text, path)
+}
+
+/// A unique scratch path of one analyze child, in the system temp directory.
+fn scratch_path(tag: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let counter = COUNTER.fetch_add(1, Ordering::SeqCst);
+    std::env::temp_dir().join(format!(
+        "mole-analyze-{}-{tag}-{counter}.log",
+        std::process::id()
+    ))
 }
 
 /// The detail of a failed Mole run: the `error` field of a stdout JSON object
@@ -535,6 +565,26 @@ printf '%s\n' '{fixture_line}'"#
 
         let recorded = fs::read_to_string(&argv_file).expect("argv file");
         assert_eq!(recorded, "/Users/example/Папка A");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The child writes into a regular file, not a pipe: `analyze-go` falls
+    /// back to a slow per-entry path on a FIFO (B6 follow-up). The stub exits
+    /// non-zero when its stdout is a pipe.
+    #[tokio::test]
+    async fn child_stdout_is_a_regular_file() {
+        let dir = scratch("stdout-file");
+        let script = write_script(
+            &dir,
+            "fake-mo",
+            r#"[ -p /dev/stdout ] && exit 9
+printf '%s' '{"scan_status":"complete","path":"/x","overview":false,"entries":[]}'"#,
+        );
+        let result = AnalyzeScanner::new()
+            .scan(script, "/x".to_owned(), 0)
+            .await
+            .expect("the scan runs with a file-backed stdout");
+        assert_eq!(result.path, "/x");
         let _ = fs::remove_dir_all(&dir);
     }
 
