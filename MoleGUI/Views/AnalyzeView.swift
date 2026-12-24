@@ -133,7 +133,8 @@ struct AnalyzeView: View {
             } else {
                 let rescanLabel = l10n.string("analyze.rescan")
                 Button(rescanLabel, systemImage: "arrow.clockwise") {
-                    analyze.load(path: analyze.currentPath)
+                    // The explicit Rescan ignores the visited-directory cache.
+                    analyze.rescan()
                 }
                 .help(rescanLabel)
                 .disabled(analyze.directory == nil)
@@ -242,7 +243,8 @@ struct AnalyzeView: View {
                                        title: l10n.string("analyze.emptyTitle"),
                                        description: l10n.string("analyze.empty"),
                                        actionLabel: l10n.string("analyze.rescan")) {
-                            analyze.load(path: analyze.currentPath)
+                            // Explicit: bypasses the visited-directory cache.
+                            analyze.rescan()
                         }
                     } else {
                         noAccessPane

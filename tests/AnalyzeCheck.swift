@@ -49,6 +49,9 @@ struct AnalyzeCheck {
         try await labeled("model supersede kills old child") { try await checkModelSupersede() }
         try await labeled("stale result guards") { try await checkStaleResultGuards() }
         try await labeled("drill down and go up") { try await checkDrillDownAndUp() }
+        try await labeled("visited directory cache") {
+            try await checkVisitedDirectoryCache()
+        }
         try await labeled("zero-size folder opens") { try await checkZeroSizeFolderOpens() }
         try await labeled("trash safety") { try await checkTrashSafety() }
         try await labeled("stale trash request cleared") { try await checkStaleTrashRequest() }
@@ -420,6 +423,80 @@ struct AnalyzeCheck {
         }
         try require(model.pathComponents.isEmpty && model.currentPath == "/",
                     "goTo(0) must reach the root breadcrumb")
+    }
+
+    /// B4: a return to a visited level comes from the cache — no CLI call —
+    /// while the explicit Rescan always runs the CLI again. The counter file
+    /// of the stub counts the invocations, and the stub stamps each result
+    /// with its call number so a cached level is recognisable.
+    @MainActor
+    private static func checkVisitedDirectoryCache() async throws {
+        let fixture = try Fixture(name: "cache")
+        defer { fixture.cleanup() }
+        let counter = fixture.directory.appendingPathComponent("calls").path
+        let script = try fixture.script(named: "mo-cache", body: """
+            n=$(cat "\(counter)" 2>/dev/null || printf 0)
+            n=$((n + 1))
+            printf '%s' "$n" > "\(counter)"
+            case "$3" in
+              /root) printf '{"scan_status":"complete","path":"/root","overview":false,"duration_ms":%s,"total_size":100,"entries":[{"scan_status":"complete","name":"child","path":"/root/child","size":100,"is_dir":true}]}' "$n" ;;
+              /root/child) printf '{"scan_status":"complete","path":"/root/child","overview":false,"duration_ms":%s,"total_size":100,"entries":[]}' "$n" ;;
+              *) exit 1 ;;
+            esac
+            """)
+        let model = AnalyzeModel()
+        let calls = { () -> Int in
+            Int((try? String(contentsOfFile: counter, encoding: .utf8)) ?? "") ?? 0
+        }
+
+        model.load(path: "/root", executableOverride: script)
+        _ = try await wait(upTo: deadline(10)) {
+            model.phase == .loaded && model.directory?.path == "/root" ? true : nil
+        }
+        try require(model.directory?.durationMs == 1, "the first load scans")
+        try require(calls() == 1, "one CLI call: \(calls())")
+
+        let child = try require(model.directory?.entries.first(where: { $0.name == "child" }),
+                                "the stub lists the child")
+        model.open(child)
+        _ = try await wait(upTo: deadline(10)) {
+            model.phase == .loaded && model.directory?.path == "/root/child" ? true : nil
+        }
+        try require(model.directory?.durationMs == 2, "the drill-down scans")
+        try require(calls() == 2, "two CLI calls: \(calls())")
+
+        model.goUp()
+        _ = try await wait(upTo: deadline(10)) {
+            model.phase == .loaded && model.directory?.path == "/root" ? true : nil
+        }
+        try require(model.directory?.durationMs == 1,
+                    "goUp shows the cached scan, not a new one: \(String(describing: model.directory?.durationMs))")
+        try require(calls() == 2, "goUp runs no CLI call: \(calls())")
+
+        model.open(try require(model.directory?.entries.first(where: { $0.name == "child" }),
+                               "the cached level still lists the child"))
+        _ = try await wait(upTo: deadline(10)) {
+            model.phase == .loaded && model.directory?.path == "/root/child" ? true : nil
+        }
+        try require(model.directory?.durationMs == 2, "the repeated drill-down is cached")
+        try require(calls() == 2, "the repeated drill-down runs no CLI call: \(calls())")
+
+        model.goUp()
+        _ = try await wait(upTo: deadline(10)) {
+            model.phase == .loaded && model.directory?.path == "/root" ? true : nil
+        }
+        model.rescan()
+        _ = try await wait(upTo: deadline(10)) {
+            model.phase == .loaded && model.directory?.durationMs == 3 ? true : nil
+        }
+        try require(calls() == 3, "the explicit Rescan runs the CLI again: \(calls())")
+
+        model.reset()
+        model.load(path: "/root", executableOverride: script)
+        _ = try await wait(upTo: deadline(10)) {
+            model.phase == .loaded && model.directory?.durationMs == 4 ? true : nil
+        }
+        try require(calls() == 4, "reset drops the cache: \(calls())")
     }
 
     /// Cancelling a scan that races a failing child must never surface as a

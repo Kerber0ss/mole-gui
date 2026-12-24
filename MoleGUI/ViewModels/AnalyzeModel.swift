@@ -41,6 +41,15 @@ enum AnalyzeScanProfile: Equatable {
     }
 }
 
+/// One cached scan of a visited directory (B4): the level's result, the
+/// generation it was produced under and when it was stored (the eviction
+/// order when the cache bound is reached).
+struct AnalyzeCachedScan {
+    let result: AnalyzeDirectory
+    let generation: Int
+    let storedAt: Date
+}
+
 /// A pending trash confirmation, bound to the scan that produced the entry.
 /// The model re-validates it before anything is moved, so a stale or forged
 /// token cannot trash the wrong object.
@@ -107,6 +116,15 @@ final class AnalyzeModel: ObservableObject {
     private let scannerBox = ScannerBox()
     private var task: Task<Void, Never>?
     private var generation = 0
+    /// The scans of the visited directories (B4): a return to a visited level
+    /// shows the cached result instead of rescanning it — the CLI disk scan
+    /// is the slow part of navigation. An explicit Rescan ignores the cache;
+    /// a Trash move drops the affected directory (and its ancestors, whose
+    /// subtree sizes changed) so the next visit is a fresh scan.
+    private var cache: [String: AnalyzeCachedScan] = [:]
+    /// The cache bound: far more than any breadcrumb trail, small enough to
+    /// keep the last results of a browsing session.
+    private static let cacheLimit = 64
     /// Test seam; production leaves it `nil` and the executable is detected.
     private var executableOverride: String?
 
@@ -154,9 +172,33 @@ final class AnalyzeModel: ObservableObject {
 
     /// Scan one directory level. `executableOverride` is a test seam; the
     /// production call leaves it `nil` and `MoleCLI` is detected.
-    func load(path: String, profile: AnalyzeScanProfile?, executableOverride: String?) {
+    ///
+    /// A directory scanned earlier in this session comes from the cache —
+    /// no CLI call — unless `force` is set (the explicit Rescan). The cached
+    /// result still passes the generation guard of `adopt`, and the running
+    /// scan is cancelled first, exactly like a fresh load.
+    func load(path: String, profile: AnalyzeScanProfile?, executableOverride: String?,
+              force: Bool = false) {
         if let executableOverride {
             self.executableOverride = executableOverride
+        }
+        let cacheKey = (path as NSString).standardizingPath
+        if !force, let cached = cache[cacheKey] {
+            generation += 1
+            let generation = self.generation
+            scannerBox.current?.cancel()
+            task?.cancel()
+            task = nil
+            lastAttemptedPath = path
+            if let profile {
+                scanProfile = profile
+            }
+            pendingTrash = nil
+            failure = nil
+            scanningPath = nil
+            scanStartedAt = nil
+            adopt(generation: generation, result: cached.result)
+            return
         }
         generation += 1
         let generation = self.generation
@@ -195,6 +237,7 @@ final class AnalyzeModel: ObservableObject {
                                                     timeoutSecs: timeoutSeconds)
                 try Task.checkCancellation()
                 self?.adopt(generation: generation, result: result)
+                self?.cacheResult(path: path, generation: generation, result: result)
             } catch is CancellationError {
                 self?.finishCancelled(generation: generation)
             } catch let error as MoleError {
@@ -246,6 +289,7 @@ final class AnalyzeModel: ObservableObject {
         pendingTrash = nil
         trashError = nil
         selectedPath = nil
+        cache = [:]
         phase = .idle
     }
 
@@ -256,6 +300,13 @@ final class AnalyzeModel: ObservableObject {
     func open(_ entry: AnalyzeEntry) {
         guard entry.isDir else { return }
         load(path: entry.path)
+    }
+
+    /// Force a fresh scan of the directory being shown (the explicit Rescan):
+    /// the cache is ignored and the CLI runs again.
+    func rescan() {
+        load(path: currentPath, profile: nil,
+             executableOverride: executableOverride, force: true)
     }
 
     /// Go one level up. Disabled at the root.
@@ -372,7 +423,8 @@ final class AnalyzeModel: ObservableObject {
         guard let values = try? url.resourceValues(forKeys: keys) else {
             // The object disappeared: demand a fresh preview.
             trashError = .changed
-            load(path: loaded.path)
+            load(path: loaded.path, profile: nil,
+                 executableOverride: executableOverride, force: true)
             return
         }
         guard values.isSymbolicLink != true else {
@@ -385,12 +437,14 @@ final class AnalyzeModel: ObservableObject {
               let current = values.fileResourceIdentifier as? Data,
               current == identity else {
             trashError = .changed
-            load(path: loaded.path)
+            load(path: loaded.path, profile: nil,
+                 executableOverride: executableOverride, force: true)
             return
         }
         guard values.isDirectory == entry.isDir else {
             trashError = .changed
-            load(path: loaded.path)
+            load(path: loaded.path, profile: nil,
+                 executableOverride: executableOverride, force: true)
             return
         }
         // A regular file must be verifiable: an unknown size on either side
@@ -401,7 +455,8 @@ final class AnalyzeModel: ObservableObject {
             guard let size = entry.size, let measured = values.fileSize,
                   Int64(measured) == size else {
                 trashError = .changed
-                load(path: loaded.path)
+                load(path: loaded.path, profile: nil,
+                 executableOverride: executableOverride, force: true)
                 return
             }
         }
@@ -413,7 +468,11 @@ final class AnalyzeModel: ObservableObject {
             try FileManager.default.trashItem(at: url, resultingItemURL: nil)
             trashError = nil
             selectedPath = nil
-            load(path: loaded.path)
+            // The change invalidates this level and its ancestors (their
+            // subtree sizes changed): the rescan is a forced one.
+            invalidateCache(for: loaded.path)
+            load(path: loaded.path, profile: nil,
+                 executableOverride: executableOverride, force: true)
         } catch {
             trashError = .failed(detail: error.localizedDescription)
         }
@@ -565,6 +624,33 @@ final class AnalyzeModel: ObservableObject {
                     ? url : nil
             }
             .sorted { $0.lastPathComponent.lowercased() < $1.lastPathComponent.lowercased() }
+    }
+
+    // MARK: Scan cache (B4)
+
+    /// Store a successful scan under its requested path. Only a result the
+    /// generation guard accepted reaches here; the oldest entry leaves when
+    /// the bound is reached.
+    private func cacheResult(path: String, generation: Int, result: AnalyzeDirectory) {
+        guard generation == self.generation else { return }
+        let key = (path as NSString).standardizingPath
+        if cache.count >= Self.cacheLimit,
+           let oldest = cache.min(by: { $0.value.storedAt < $1.value.storedAt })?.key {
+            cache.removeValue(forKey: oldest)
+        }
+        cache[key] = AnalyzeCachedScan(result: result, generation: generation,
+                                       storedAt: Date())
+    }
+
+    /// Drop the cached scans a change inside `path` invalidates: the directory
+    /// itself and every ancestor whose subtree size it contributes to. The
+    /// next visit rescans them; unrelated levels stay cached.
+    private func invalidateCache(for path: String) {
+        let changed = (path as NSString).standardizingPath
+        cache = cache.filter { key, _ in
+            let prefix = key == "/" ? "/" : key + "/"
+            return changed != key && !changed.hasPrefix(prefix)
+        }
     }
 
     // MARK: Internals
