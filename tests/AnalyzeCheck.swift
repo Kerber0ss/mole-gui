@@ -52,6 +52,9 @@ struct AnalyzeCheck {
         try await labeled("visited directory cache") {
             try await checkVisitedDirectoryCache()
         }
+        try await labeled("root uses machine overview") {
+            try await checkRootUsesOverview()
+        }
         try await labeled("zero-size folder opens") { try await checkZeroSizeFolderOpens() }
         try await labeled("trash safety") { try await checkTrashSafety() }
         try await labeled("stale trash request cleared") { try await checkStaleTrashRequest() }
@@ -381,7 +384,7 @@ struct AnalyzeCheck {
                 case "$3" in
                   /root) \(root) ;;
                   /root/child) \(child) ;;
-                  /) \(slash) ;;
+                  "") \(slash) ;;
                   *) exit 1 ;;
                 esac
                 """
@@ -423,6 +426,28 @@ struct AnalyzeCheck {
         }
         try require(model.pathComponents.isEmpty && model.currentPath == "/",
                     "goTo(0) must reach the root breadcrumb")
+    }
+
+    /// B6: the breadcrumb root scans with the CLI's machine-wide overview —
+    /// `mo analyze --json` with no path argument — instead of walking `/`
+    /// entry by entry, which takes minutes on this machine.
+    @MainActor
+    private static func checkRootUsesOverview() async throws {
+        let fixture = try Fixture(name: "overview")
+        defer { fixture.cleanup() }
+        let argvFile = fixture.directory.appendingPathComponent("argc").path
+        let script = try fixture.script(named: "mo-overview", body: """
+            printf '%s' "$#" > "\(argvFile)"
+            printf '%s' '{"scan_status":"partial","path":"/","overview":true,"entries":[]}'
+            """)
+        let model = AnalyzeModel()
+        model.load(path: "/", executableOverride: script)
+        _ = try await wait(upTo: deadline(10)) {
+            model.phase == .loaded && model.directory?.overview == true ? true : nil
+        }
+        try require(try String(contentsOfFile: argvFile, encoding: .utf8) == "2",
+                    "the root child gets no path argument")
+        try require(model.currentPath == "/", "the overview is the root level")
     }
 
     /// B4: a return to a visited level comes from the cache — no CLI call —

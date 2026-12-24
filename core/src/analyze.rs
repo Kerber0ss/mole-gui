@@ -123,9 +123,18 @@ impl AnalyzeScanner {
 
 async fn run_analyze(executable: &str, path: &str,
                      timeout_secs: u32) -> Result<AnalyzeDirectory, MoleError> {
+    // The filesystem root is the CLI's machine-wide overview (`mo analyze`
+    // without a path, B6): walking `/` entry by entry takes minutes, while
+    // the overview — the same data behind the breadcrumb root — takes tens of
+    // seconds. Every other level stays one `mo analyze --json PATH` call.
+    let args: &[&str] = if path == "/" {
+        &["analyze", "--json"]
+    } else {
+        &["analyze", "--json", path]
+    };
     let mut command = Command::new(executable);
     command
-        .args(["analyze", "--json", path])
+        .args(args)
         .env("PATH", CHILD_PATH)
         .stdin(Stdio::null())
         .kill_on_drop(true);
@@ -526,6 +535,34 @@ printf '%s\n' '{fixture_line}'"#
 
         let recorded = fs::read_to_string(&argv_file).expect("argv file");
         assert_eq!(recorded, "/Users/example/Папка A");
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// The root goes through the CLI's machine-wide overview (B6): no path
+    /// argument, so the child is `mo analyze --json` — tens of seconds
+    /// instead of the minutes a `/` walk takes.
+    #[tokio::test]
+    async fn root_scan_uses_the_machine_overview() {
+        let dir = scratch("overview");
+        let argv_file = dir.join("argv").to_string_lossy().into_owned();
+        let script = write_script(
+            &dir,
+            "fake-mo",
+            &format!(
+                r#"[ "$1" = "analyze" ] || exit 2
+[ "$2" = "--json" ] || exit 2
+printf '%s' "$#" > "{argv_file}"
+printf '%s' '{{"scan_status":"partial","path":"/","overview":true,"entries":[]}}'"#
+            ),
+        );
+        let result = AnalyzeScanner::new()
+            .scan(script, "/".to_owned(), 0)
+            .await
+            .expect("overview succeeds");
+        assert!(result.overview, "the root result is the overview");
+        assert_eq!(result.path, "/");
+        let recorded = fs::read_to_string(&argv_file).expect("argv file");
+        assert_eq!(recorded, "2", "no path argument for the root overview");
         let _ = fs::remove_dir_all(&dir);
     }
 
