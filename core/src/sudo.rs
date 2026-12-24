@@ -63,6 +63,17 @@ pub(crate) fn sudo_session_argv(mo_path: &str, args: &[String]) -> Vec<String> {
     argv
 }
 
+/// The `PATH` of a sudo session: the controlled [`CHILD_PATH`] the other
+/// children receive. For the stub-pty checks only, `MOLE_GUI_SESSION_PATH`
+/// is prepended, so a test can shadow `sudo` with a stub and still reach the
+/// standard tools; the app never sets that variable.
+fn session_path() -> String {
+    match std::env::var("MOLE_GUI_SESSION_PATH") {
+        Ok(value) if !value.trim().is_empty() => format!("{value}:{CHILD_PATH}"),
+        _ => CHILD_PATH.to_owned(),
+    }
+}
+
 /// The environment of a sudo session: the explicit `HOME`, the `USER`
 /// fallback chain of [`crate::optimize::child_user`] (also exported as
 /// `LOGNAME`, which sudo and the shell scripts read), a terminal type so the
@@ -79,7 +90,7 @@ pub(crate) fn sudo_session_env(home: &str) -> Vec<(String, String)> {
         ("USER".to_owned(), user.clone()),
         ("LOGNAME".to_owned(), user),
         ("TERM".to_owned(), "xterm-256color".to_owned()),
-        ("PATH".to_owned(), CHILD_PATH.to_owned()),
+        ("PATH".to_owned(), session_path()),
     ]
 }
 
@@ -315,11 +326,14 @@ pub(crate) async fn run_pty_session_async(
     let cancel = Arc::new(AtomicBool::new(false));
 
     let cancel_for_blocking = Arc::clone(&cancel);
-    let mut handle = tokio::task::spawn_blocking(move || {
+    let handle = tokio::task::spawn_blocking(move || {
         run_pty_session(&session, &cancel_for_blocking)
     });
 
     // Watch channel → atomic flag: the session's cancellation pattern.
+    // A clone of the receiver survives the watcher, so a cancellation sent
+    // just before the session finished is still observed below.
+    let peek = cancelled.clone();
     let cancel_for_watch = Arc::clone(&cancel);
     let watcher = tokio::spawn(async move {
         let mut cancelled = cancelled;
@@ -327,21 +341,17 @@ pub(crate) async fn run_pty_session_async(
         cancel_for_watch.store(true, Ordering::SeqCst);
     });
 
-    // Whichever side settles first, the session runs to completion: the
-    // watcher only latches the flag (the session then stops its group and
-    // returns), and a finished session makes the watcher moot.
-    tokio::select! {
-        _ = watcher => {}
-        _ = &mut handle => {}
-    }
-
-    let joined = handle
-        .await
-        .map_err(|error| MoleError::Launch {
-            detail: error.to_string(),
-        })?;
+    // The session runs to completion and its handle is awaited exactly once:
+    // the watcher only latches the flag (the session then stops its group
+    // and returns). The old `select!` on the handle polled it a second time
+    // here and panicked with "JoinHandle polled after completion" on every
+    // normal finish.
+    let joined = handle.await.map_err(|error| MoleError::Launch {
+        detail: error.to_string(),
+    })?;
+    watcher.abort();
     let mut outcome = joined?;
-    outcome.cancelled = cancel.load(Ordering::SeqCst);
+    outcome.cancelled = cancel.load(Ordering::SeqCst) || *peek.borrow();
     Ok(outcome)
 }
 
@@ -599,6 +609,48 @@ mod tests {
         }
         assert_eq!(unsafe { libc::kill(pid, 0) }, -1, "the group is dead");
         let _ = fs::remove_dir_all(&dir);
+    }
+
+    /// A session that finishes on its own comes back through the async
+    /// wrapper without a panic: the join handle is awaited exactly once (the
+    /// old `select!` + `await` polled it twice and panicked with
+    /// "JoinHandle polled after completion" — the acceptance bug B5).
+    #[tokio::test]
+    async fn pty_session_async_completes_normally() {
+        let session = plain_session(
+            vec![
+                "/bin/sh".to_owned(),
+                "-c".to_owned(),
+                "printf 'done\\n'; exit 0".to_owned(),
+            ],
+            Duration::from_secs(10),
+        );
+        let (_sender, receiver) = watch::channel(false);
+        let outcome = run_pty_session_async(session, receiver)
+            .await
+            .expect("a normally finished session returns");
+        assert_eq!(outcome.exit_code, 0);
+        assert!(outcome.text.contains("done"));
+        assert!(!outcome.cancelled);
+        assert!(!outcome.timed_out);
+    }
+
+    /// The test seam: `MOLE_GUI_SESSION_PATH` replaces the session's `PATH`
+    /// (the stub-pty checks of CleanCheck rely on it); empty and unset values
+    /// keep the controlled default.
+    #[test]
+    fn session_path_honors_the_test_seam() {
+        let previous = std::env::var("MOLE_GUI_SESSION_PATH").ok();
+        // SAFETY: this test owns the variable for its duration; no other
+        // thread reads it (the tests that spawn sessions do not set it).
+        unsafe { std::env::set_var("MOLE_GUI_SESSION_PATH", "/tmp/stubs") };
+        assert_eq!(session_path(), format!("/tmp/stubs:{}", crate::CHILD_PATH));
+        unsafe { std::env::set_var("MOLE_GUI_SESSION_PATH", "  ") };
+        assert_eq!(session_path(), crate::CHILD_PATH);
+        match previous {
+            Some(value) => unsafe { std::env::set_var("MOLE_GUI_SESSION_PATH", value) },
+            None => unsafe { std::env::remove_var("MOLE_GUI_SESSION_PATH") },
+        }
     }
 
     /// A broken Mole path surfaces as the shell's own exec failure: exit 127

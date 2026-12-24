@@ -63,6 +63,12 @@ struct CleanCheck {
         try await labeled("scanner non-zero exit") { try await checkScannerNonZeroExit() }
         try await labeled("scanner cancel reaps child") { try await checkScannerCancel() }
         try await labeled("scanner preview tokens") { try await checkScannerPreviewTokens() }
+        try await labeled("privileged preview on stub pty") {
+            try await checkScannerSystemPreview()
+        }
+        try await labeled("privileged refusal is localized") {
+            try await checkSystemPreviewRefusal(resourcePath: resourcePath)
+        }
         try await labeled("model grouping and flat preview") {
             try await checkModelGrouping(resourcePath: resourcePath)
         }
@@ -367,6 +373,116 @@ struct CleanCheck {
         }
         try require(!FileManager.default.fileExists(atPath: marker.path),
                     "a refused token never spawns the CLI")
+    }
+
+    /// A privileged preview on a stub pty: `MOLE_GUI_SESSION_PATH` puts a
+    /// stub `sudo` and a stub `mo` on the session's path, so the whole
+    /// `forkpty` path runs without a real dialog. The session finishes
+    /// normally (the acceptance bug B5 was a double-polled join handle that
+    /// panicked on exactly that), the admin line of the CLI sets the system
+    /// section, and both stubs leave their markers.
+    private static func checkScannerSystemPreview() async throws {
+        let fixture = try Fixture(name: "scan-system")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let cache = home.appendingPathComponent("Library/Caches/system").path
+        let sudoMarker = fixture.directory.appendingPathComponent("sudo-invoked")
+        let moMarker = fixture.directory.appendingPathComponent("mo-invoked")
+        _ = try fixture.script(named: "sudo", body: """
+            printf '%s' "$*" > "\(sudoMarker.path)"
+            exit 0
+            """)
+        let mo = try fixture.script(named: "mo", body: """
+            printf '%s' "$*" > "\(moMarker.path)"
+            mkdir -p "$HOME/.config/mole"
+            cat > "$HOME/.config/mole/clean-list.txt" <<'MOLE_LIST'
+            === System caches ===
+            \(cache)  # 2MB
+
+            MOLE_LIST
+            printf '✓ Admin access available, system preview included\\n'
+            """)
+
+        try await withSessionPath(fixture.directory.path) {
+            let result = try await CleanScanner().scanWithSystem(executable: mo,
+                                                                 home: home.path)
+            try require(result.systemPreviewIncluded,
+                        "the admin line marks the system section included")
+            try require(result.listFresh && result.itemCount == 1,
+                        "the privileged list is fresh: \(result.listFresh) items=\(result.itemCount) text=\(result.stdoutText)")
+            try require(result.categories.first?.name == "System caches",
+                        "categories: \(result.categories.map(\.name))")
+            try require(!result.previewToken.isEmpty,
+                        "the privileged preview issues a token")
+            try require(result.stdoutText
+                .contains("Admin access available, system preview included"),
+                "the session text arrives: \(result.stdoutText)")
+        }
+        try require(try String(contentsOf: sudoMarker, encoding: .utf8) == "-v",
+                    "the session authenticated with sudo -v")
+        try require(try String(contentsOf: moMarker, encoding: .utf8) == "clean --dry-run",
+                    "the session ran the dry run, never an apply")
+    }
+
+    /// A refused sudo is a localized failure, not the generic «did not
+    /// complete»: the session's merged text reaches `MoleError.Failed`, the
+    /// model maps it to `clean.error.failed`, and the CLI never runs.
+    @MainActor
+    private static func checkSystemPreviewRefusal(resourcePath: String) async throws {
+        let fixture = try Fixture(name: "scan-refusal")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let moMarker = fixture.directory.appendingPathComponent("mo-invoked")
+        _ = try fixture.script(named: "sudo", body: """
+            printf 'Sorry, try again.\\n' >&2
+            exit 1
+            """)
+        // Only a session (a tty on stdout) marks the CLI as reached; the
+        // ordinary preview before the refusal writes nothing.
+        let mo = try fixture.script(named: "mo", body: """
+            if [ -t 1 ]; then printf invoked > "\(moMarker.path)"; fi
+            """)
+        let history = HistoryModel(path: fixture.directory
+            .appendingPathComponent("history.sqlite3").path)
+        let model = CleanModel(history: history)
+        let englishTable = L10n.table(language: "en", resourcePath: resourcePath)
+        let english = L10n(languageIdentifier: "en", table: englishTable)
+        model.setLocalization(english)
+        await model.load(executableOverride: mo, homeOverride: home.path)
+
+        try await withSessionPath(fixture.directory.path) {
+            await model.loadSystemPreview()
+        }
+        try require(model.scanState == .failed, "scan state: \(model.scanState)")
+        guard case .failed(let detail)? = model.failure else {
+            throw CheckFailure(description: "Expected a failed detail, got \(String(describing: model.failure))")
+        }
+        try require(detail.contains("Sorry, try again."),
+                    "the CLI's own words: \(detail)")
+        let generic = try require(englishTable["clean.error.generic"], "EN generic key")
+        let failedTemplate = try require(englishTable["clean.error.failed"], "EN failed key")
+        let shown = CleanModel.failureText(.failed(detail: detail), l10n: english)
+        try require(shown != generic, "a refusal is not the generic error")
+        try require(shown == String(format: failedTemplate, detail),
+                    "the refusal is the localized failed template: \(shown)")
+        try require(!FileManager.default.fileExists(atPath: moMarker.path),
+                    "a refused sudo never runs the CLI")
+    }
+
+    /// Runs `work` with the session-PATH test seam set, restoring the
+    /// previous value afterwards.
+    private static func withSessionPath<T>(_ path: String,
+                                           _ work: () async throws -> T) async throws -> T {
+        let previous = ProcessInfo.processInfo.environment["MOLE_GUI_SESSION_PATH"]
+        setenv("MOLE_GUI_SESSION_PATH", path, 1)
+        defer {
+            if let previous {
+                setenv("MOLE_GUI_SESSION_PATH", previous, 1)
+            } else {
+                unsetenv("MOLE_GUI_SESSION_PATH")
+            }
+        }
+        return try await work()
     }
 
     // MARK: Model
