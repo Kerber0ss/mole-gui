@@ -189,6 +189,7 @@
 "clean.exclusionsDuplicate" = "Этот шаблон уже есть в исключениях.";
 "clean.builtinPattern" = "Встроенный";
 "clean.checkboxHint" = "Исключить этот элемент из ближайшего запуска без пересканирования.";
+"clean.selectionHint" = "Флажок исключает элемент только из этого запуска; щит защищает его постоянно через whitelist Mole.";
 "clean.statusProtected" = "В whitelist";
 "clean.statusExcluded" = "Исключено из этого запуска";
 "clean.excludedSummary" = "Исключено: %1$@ · объектов: %2$d";

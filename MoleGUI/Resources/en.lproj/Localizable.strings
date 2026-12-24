@@ -189,6 +189,7 @@
 "clean.exclusionsDuplicate" = "This pattern is already in the whitelist.";
 "clean.builtinPattern" = "Built-in";
 "clean.checkboxHint" = "Exclude this item from the next run without rescanning.";
+"clean.selectionHint" = "The checkbox excludes an item from this run only; the shield protects it permanently through the Mole whitelist.";
 "clean.statusProtected" = "In whitelist";
 "clean.statusExcluded" = "Excluded from this run";
 "clean.excludedSummary" = "Excluded: %1$@ · %2$d items";

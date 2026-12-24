@@ -72,6 +72,9 @@ struct AppsCheck {
             try await checkPerItemRunningGate(resourcePath: resourcePath)
         }
         try await labeled("real trash move") { try await checkRealTrashMove(resourcePath: resourcePath) }
+        try await labeled("duplicate report labels") {
+            try checkDuplicateReportLabels()
+        }
         try await labeled("admin rights preview") {
             try await checkAdminRightsPreview(resourcePath: resourcePath)
         }
@@ -1178,6 +1181,31 @@ struct AppsCheck {
             trash.appendingPathComponent("Mole Apps Check \(unique).app"))
         try? FileManager.default.removeItem(at:
             trash.appendingPathComponent("mole-apps-cache-\(unique)"))
+    }
+
+    /// The report wording of repeated names: leftovers that share a last path
+    /// component carry their own path, so «Применено» never lists one name
+    /// three times for different objects.
+    private static func checkDuplicateReportLabels() throws {
+        let home = "/Users/tester"
+        let first = OperationItem(id: home + "/Library/Containers/com.example.app",
+                                  label: "com.example.app", detail: nil, size: nil)
+        let second = OperationItem(id: home + "/Library/Preferences/com.example.app.plist",
+                                   label: "com.example.app.plist", detail: nil, size: nil)
+        let repeated = OperationItem(id: home + "/Library/Caches/Cache",
+                                     label: "Cache", detail: nil, size: nil)
+        try require(AppsModel.reportLabel(for: first, duplicating: false, home: home)
+                    == "com.example.app", "a unique label stays short")
+        let shown = AppsModel.reportLabel(for: repeated, duplicating: true, home: home)
+        try require(shown == "Cache — ~/Library/Caches/Cache",
+                    "a repeated label carries its shortened path: \(shown)")
+        let other = AppsModel.reportLabel(
+            for: OperationItem(id: "/tmp/other/Cache", label: "Cache", detail: nil, size: nil),
+            duplicating: true, home: home)
+        try require(shown != other, "two same-named objects produce distinct entries")
+        try require(AppsModel.reportLabel(for: first, duplicating: true, home: home)
+                    .contains("~/Library/Containers/com.example.app"),
+                    "an outside-home path stays absolute")
     }
 
     /// B1: an object the user cannot write (the fixture's 000-mode file

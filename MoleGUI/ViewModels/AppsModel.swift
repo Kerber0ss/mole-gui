@@ -609,6 +609,15 @@ final class AppsModel: ObservableObject {
         // cannot move through `FileManager.trashItem`, so they collect here
         // and one privileged pty session moves them all after the ordinary
         // loop — the confirmation named them before the apply.
+        // Several leftovers can share the last path component (three
+        // `com.leonspok.osx.Irvue` containers): a repeated label would make
+        // the report ambiguous, so those entries carry their own path.
+        let labelCounts = Dictionary(grouping: context.preview.items, by: \.label)
+            .mapValues(\.count)
+        func entryLabel(_ item: OperationItem) -> String {
+            Self.reportLabel(for: item, duplicating: (labelCounts[item.label] ?? 0) > 1,
+                             home: home)
+        }
         var adminItems: [(index: Int, item: OperationItem)] = []
         for (index, item) in context.preview.items.enumerated() {
             try context.checkCancelled()
@@ -625,7 +634,7 @@ final class AppsModel: ObservableObject {
                                               home: home)
             }
             if let reason {
-                context.recordSkipped("\(item.label): \(Self.skipReasonText(reason, l10n: l10n))")
+                context.recordSkipped("\(entryLabel(item)): \(Self.skipReasonText(reason, l10n: l10n))")
             } else if adminPaths.contains(item.id) {
                 adminItems.append((index, item))
                 continue
@@ -636,7 +645,7 @@ final class AppsModel: ObservableObject {
                     // the move below another process could replace the object;
                     // the window is the few microseconds of the system call.
                     try FileManager.default.trashItem(at: url, resultingItemURL: nil)
-                    context.recordApplied(item.label)
+                    context.recordApplied(entryLabel(item))
                 } catch {
                     context.recordFailure(item.id,
                                           l10n.string("apps.apply.failed",
@@ -668,9 +677,9 @@ final class AppsModel: ObservableObject {
         for (index, item) in adminItems {
             try context.checkCancelled()
             if moved.contains(item.id) {
-                context.recordApplied(item.label)
+                context.recordApplied(entryLabel(item))
             } else {
-                context.recordSkipped("\(item.label): \(Self.skipReasonText(.adminRequired, l10n: l10n))")
+                context.recordSkipped("\(entryLabel(item)): \(Self.skipReasonText(.adminRequired, l10n: l10n))")
             }
             context.reportProgress(done: index + 1, current: item.detail ?? item.id)
         }
@@ -897,6 +906,26 @@ final class AppsModel: ObservableObject {
         let parent = (path as NSString).deletingLastPathComponent
         return CleanModel.canonicalPath(parent)
     }()
+
+    /// The report entry of one applied or skipped item: its label, or — when
+    /// several items of the run share that label — the label plus the path
+    /// (the home shortened to `~`), so the report never repeats one name for
+    /// different objects.
+    nonisolated static func reportLabel(for item: OperationItem,
+                                        duplicating: Bool,
+                                        home: String) -> String {
+        guard duplicating else { return item.label }
+        let path = item.detail ?? item.id
+        let shortened: String
+        if path == home {
+            shortened = "~"
+        } else if path.hasPrefix(home + "/") {
+            shortened = "~" + path.dropFirst(home.count)
+        } else {
+            shortened = path
+        }
+        return "\(item.label) — \(shortened)"
+    }
 
     /// The localized skip reason carried in the apply report.
     nonisolated static func skipReasonText(_ reason: AppsSkipReason, l10n: L10n) -> String {

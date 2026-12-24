@@ -432,6 +432,12 @@ struct CleanView: View {
                         }
                         .pickerStyle(.menu)
                         .frame(maxWidth: 180)
+                        // The two per-row actions are different promises: the
+                        // checkbox is this run's exclusion, the shield is the
+                        // permanent whitelist. The caption says so in place.
+                        Text(l10n.string("clean.selectionHint"))
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
                         ForEach(clean.sortedItems(category.items), id: \.path) { item in
                             cleanItemRow(item)
                         }
