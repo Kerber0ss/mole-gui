@@ -485,19 +485,28 @@ final class CleanModel: ObservableObject {
         // that did nothing.
         await MainActor.run { self.applyCliStarted = true }
 
-        // The CLI's live progress reaches the panel through the uniffi
-        // callback: the bar advances while `mo clean` removes, instead of
-        // sitting at zero until the run returns.
+        // Live progress independent of the CLI's tty behavior: the plan's
+        // paths are polled while the run goes, and the bar counts the objects
+        // that left the filesystem. A non-TTY `mo clean` prints no per-item
+        // spinner, so the CLI feed alone left the bar at zero.
+        let plannedIDs = context.preview.items.map(\.id)
+        let baselineMissing = Self.vanishedCount(paths: plannedIDs)
         let reportProgress = context.progressReporter
-        let relay = CleanApplyProgressRelay { done, _, label in
-            reportProgress(Int(done), label)
+        let plannedTotal = context.total
+        let poller = Task.detached {
+            while !Task.isCancelled {
+                let missing = max(0, CleanModel.vanishedCount(paths: plannedIDs)
+                    - baselineMissing)
+                reportProgress(min(missing, plannedTotal), nil)
+                try? await Task.sleep(nanoseconds: 400_000_000)
+            }
         }
+        defer { poller.cancel() }
         let data: CleanApplyData
         do {
-            data = try await scanner.applyWithProgress(
-                executable: executable, home: home,
-                withAdmin: withAdmin, previewToken: token,
-                exclusions: exclusions, progress: relay)
+            data = try await scanner.apply(executable: executable, home: home,
+                                           withAdmin: withAdmin, previewToken: token,
+                                           exclusions: exclusions)
         } catch is CancellationError {
             // The run consumed the preview: the selection (like the token)
             // belongs to it and resets with it.
@@ -976,6 +985,14 @@ final class CleanModel: ObservableObject {
         timestampFormatter.string(from: date)
     }
 
+    /// How many of the given paths are gone right now — the apply's live
+    /// progress reads this over the confirmed plan.
+    nonisolated static func vanishedCount(paths: [String]) -> Int {
+        paths.reduce(0) { count, path in
+            FileManager.default.fileExists(atPath: path) ? count : count + 1
+        }
+    }
+
     // MARK: Apply report (pure helpers, exercised by CleanCheck)
 
     /// The scope an apply runs at: the privileged (pty sudo) session exactly
@@ -1218,20 +1235,6 @@ final class CleanModel: ObservableObject {
         case .generic:
             return l10n.string("clean.error.generic")
         }
-    }
-}
-
-/// Forwards the Clean CLI's live progress callback (a uniffi callback
-/// interface, called from the pty thread) to the shared workflow panel.
-private final class CleanApplyProgressRelay: CleanApplyProgress, @unchecked Sendable {
-    private let report: @Sendable (UInt32, UInt32, String) -> Void
-
-    init(_ report: @escaping @Sendable (UInt32, UInt32, String) -> Void) {
-        self.report = report
-    }
-
-    func progress(done: UInt32, total: UInt32, label: String) {
-        report(done, total, label)
     }
 }
 

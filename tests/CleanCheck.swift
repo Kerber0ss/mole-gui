@@ -63,6 +63,7 @@ struct CleanCheck {
         try await labeled("scanner non-zero exit") { try await checkScannerNonZeroExit() }
         try await labeled("scanner cancel reaps child") { try await checkScannerCancel() }
         try await labeled("scanner preview tokens") { try await checkScannerPreviewTokens() }
+        try await labeled("vanished count") { try checkVanishedCount() }
         try await labeled("apply progress feed") {
             try await checkApplyProgressFeed()
         }
@@ -382,6 +383,25 @@ struct CleanCheck {
         }
         try require(!FileManager.default.fileExists(atPath: marker.path),
                     "a refused token never spawns the CLI")
+    }
+
+    /// The apply's live progress reads the confirmed plan: an object that
+    /// left the filesystem counts, a still-present one does not.
+    private static func checkVanishedCount() throws {
+        let fixture = try Fixture(name: "vanished")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let paths = (0..<3).map { home.appendingPathComponent("item-\($0)").path }
+        for path in paths {
+            try "x".write(toFile: path, atomically: true, encoding: .utf8)
+        }
+        try require(CleanModel.vanishedCount(paths: paths) == 0,
+                    "nothing removed yet")
+        try FileManager.default.removeItem(atPath: paths[0])
+        try FileManager.default.removeItem(atPath: paths[2])
+        try require(CleanModel.vanishedCount(paths: paths) == 2,
+                    "two objects vanished: \(CleanModel.vanishedCount(paths: paths))")
+        try require(CleanModel.vanishedCount(paths: []) == 0, "an empty plan counts zero")
     }
 
     /// The live apply progress: the CLI's `Cleaning <section> i/n` spinner
