@@ -7,6 +7,12 @@ changing action.
 
 [Русская версия](README.ru.md)
 
+## Screenshots
+
+![Clean — categories, totals and the run scope](docs/screenshots/clean.jpg)
+
+![Status — live metrics, charts and the health tile grid](docs/screenshots/status.jpg)
+
 ## What this is
 
 Mole GUI is a window and a menu-bar item on top of the Mole CLI: five

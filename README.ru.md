@@ -7,6 +7,12 @@
 
 [English version](README.md)
 
+## Скриншоты
+
+![Clean — категории, объём и scope запуска](docs/screenshots/clean.jpg)
+
+![Status — живые метрики, графики и плитки состояния](docs/screenshots/status.jpg)
+
 ## Что это
 
 Mole GUI — окно и меню-бар поверх Mole CLI: пять разделов (Clean, Apps,
