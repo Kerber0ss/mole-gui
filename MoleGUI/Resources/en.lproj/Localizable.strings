@@ -198,8 +198,8 @@
 "clean.confirmExcluded" = "The unticked items are excluded from this run only: the apply protects them through a temporary whitelist block that is removed afterwards.";
 "clean.cliOutput" = "CLI output";
 "clean.confirmNote" = "Mole removes the confirmed items itself, irreversibly (rm -rf): there is no undo and no copy in the Trash — and the run may empty ~/.Trash. The Mole whitelist is the only protection of paths. Applying rescans from scratch, so the exact set may differ slightly from this preview.";
-"clean.apply.gateNote" = "Applying is unavailable: the real Mole apply is behind the release gate (the destructive-clean build feature plus the MOLE_GUI_CLEAN_APPLY token).";
-"clean.apply.disabled" = "Real Mole apply is disabled: this build has no destructive-clean feature or the MOLE_GUI_CLEAN_APPLY token. Nothing was removed.";
+"clean.apply.gateNote" = "Applying is unavailable: this build was compiled without the destructive-clean feature (MOLE_GUI_CLEAN_APPLY=0 also disables it).";
+"clean.apply.disabled" = "Real Mole apply is disabled: this build has no destructive-clean feature (or MOLE_GUI_CLEAN_APPLY=0). Nothing was removed.";
 "clean.apply.stalePreview" = "The preview is stale — run a fresh preview before applying.";
 "clean.apply.staleList" = "Applying is unavailable: the target list is stale — Mole did not refresh it during this preview, and the apply rescans from scratch. Run a fresh preview first.";
 "clean.apply.interrupted" = "The cleanup was interrupted; part of it may have been applied.";

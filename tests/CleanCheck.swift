@@ -1363,6 +1363,10 @@ struct CleanCheck {
             """)
         let history = HistoryModel(path: fixture.directory
             .appendingPathComponent("history.sqlite3").path)
+        // The check build carries `destructive-clean`, so the gate is open
+        // by default; the kill switch closes it for this check.
+        setenv("MOLE_GUI_CLEAN_APPLY", "0", 1)
+        defer { unsetenv("MOLE_GUI_CLEAN_APPLY") }
         let model = CleanModel(history: history)
         let englishTable = L10n.table(language: "en", resourcePath: resourcePath)
         let english = L10n(languageIdentifier: "en", table: englishTable)
@@ -1372,7 +1376,7 @@ struct CleanCheck {
 
         // The gate reports unavailable, and the interface explains the
         // disabled Apply button with the gate note.
-        try require(!cleanApplyAvailable(), "the gate is closed without the token")
+        try require(!cleanApplyAvailable(), "the kill switch closes the gate")
         try require(!model.applyAvailable, "the model mirrors the gate")
         let gateNote = try require(englishTable["clean.apply.gateNote"],
                                    "the EN table covers the key")

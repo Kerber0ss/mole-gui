@@ -276,11 +276,10 @@ final class CleanModel: ObservableObject {
     }
 
     /// Whether the real `mo clean` apply is unlocked right now: the Rust
-    /// gate — the `destructive-clean` feature compiled in plus the
-    /// `MOLE_GUI_CLEAN_APPLY` env token. The interface keeps the Apply button
-    /// unavailable while this is false (the release gate of PLAN.md 06.1),
-    /// and the apply handler refuses as well: the model never calls the CLI
-    /// behind a closed gate.
+    /// compile-time gate — the `destructive-clean` feature compiled in
+    /// (`MOLE_GUI_CLEAN_APPLY=0` disables it). The interface keeps the Apply
+    /// button unavailable while this is false, and the apply handler
+    /// refuses as well: the model never calls the CLI behind a closed gate.
     var applyAvailable: Bool {
         cleanApplyAvailable()
     }
@@ -457,8 +456,8 @@ final class CleanModel: ObservableObject {
         guard let executable else {
             throw LocalizedMessage(text: l10n.string("clean.error.unavailable"))
         }
-        // The release gate: while it is closed the model never calls the CLI
-        // — no process, no sudo dialog (PLAN.md 06.1).
+        // The compile-time gate: while it is closed the model never calls
+        // the CLI — no process, no sudo dialog (PLAN.md 06.1).
         guard cleanApplyAvailable() else {
             throw LocalizedMessage(text: l10n.string("clean.apply.disabled"))
         }

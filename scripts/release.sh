@@ -7,11 +7,10 @@ set -euo pipefail
 # build/release/Mole GUI.app and, by default, into a .dmg with an
 # /Applications symlink.
 #
-# The real `mo clean` apply gate stays OFF: the core is built without the
-# `destructive-clean` feature, so the shipped binary answers ApplyDisabled
-# unless the runtime token MOLE_GUI_CLEAN_APPLY is set (plus
-# MOLE_GUI_ALLOW_REAL_MOLE for the standard Homebrew paths). No check here
-# ever runs the real `mo clean`.
+# The real `mo clean` apply is enabled in this build (owner decision
+# 2026-12-24): the core is compiled with `destructive-clean`, so Apply works
+# from Finder after the confirmation dialog; `MOLE_GUI_CLEAN_APPLY=0` is a
+# runtime kill switch. No check here ever runs the real `mo clean`.
 #
 # The regular build/Mole GUI.app from scripts/build.sh is never touched.
 
@@ -66,13 +65,13 @@ if [[ -z "$version" ]]; then
     echo "CFBundleShortVersionString is empty in $plist_src." >&2
     exit 1
 fi
-echo "Mole GUI $version — release build (apply gate: off, no destructive-clean)."
+echo "Mole GUI $version — release build (apply enabled: destructive-clean compiled in; MOLE_GUI_CLEAN_APPLY=0 disables)."
 
-# 1. Rust core in release mode. Same feature set as the regular build minus
-#    the apply gate: `destructive-clean` is deliberately not enabled, so the
-#    release binary cannot run the real `mo clean` without the runtime token.
+# 1. Rust core in release mode with `destructive-clean`: Apply works from
+#    Finder; `MOLE_GUI_CLEAN_APPLY=0` disables it at launch.
 cargo build --release --locked --manifest-path core/Cargo.toml \
-    --target-dir "$build_dir/cargo" --target "$rust_target" --features bindgen
+    --target-dir "$build_dir/cargo" --target "$rust_target" \
+    --features bindgen,destructive-clean
 
 # 2. UniFFI Swift bindings generated from the release dylib.
 mkdir -p "$bindings"

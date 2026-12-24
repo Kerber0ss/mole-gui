@@ -138,19 +138,22 @@ the app → **Open**, or "System Settings → Privacy & Security → Open Anyway
 
 ## The real apply gate (Clean)
 
-The real `mo clean` stays blocked until acceptance:
+Owner decision 2026-12-24: the app is a working tool, Clean.Apply is
+available.
 
-- the Cargo feature `destructive-clean` — off by default; neither the regular
-  nor the release build enables it;
-- the `MOLE_GUI_CLEAN_APPLY` env token — required when the feature is on;
-- for the standard Homebrew paths (`/opt/homebrew/bin/mo`,
-  `/usr/local/bin/mo`) `MOLE_GUI_ALLOW_REAL_MOLE=1` is required as well.
+- the Cargo feature `destructive-clean` — compiled into the release build
+  (`scripts/release.sh`) and into `build.sh --apply-gate`; the regular dev
+  build `scripts/build.sh` does not carry it, and Apply stays unavailable
+  there;
+- `MOLE_GUI_CLEAN_APPLY=0` (or `false`) — a runtime kill switch that
+  disables Apply in a build that carries the feature. An env value can never
+  enable an apply the build refuses.
 
-Without the gate, applying returns `ApplyDisabled`: no sudo dialog appears,
-no process is created, nothing is deleted. The gate is enabled manually only
-— for the live apply acceptance (stage 10, with the user); the release image
-ships with the gate off. Development rule: `mo clean` in a terminal — only
-with `--dry-run`.
+Before applying, the interface shows the irreversibility (`rm -rf`, a
+possible `~/.Trash` emptying, no undo), the scope and the whitelist
+exclusions; the apply is one `mo clean` call after an explicit
+confirmation. Development/test rule: `mo clean` in a terminal — only with
+`--dry-run`.
 
 ## Known limitations
 

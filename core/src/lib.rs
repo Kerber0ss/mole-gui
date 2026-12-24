@@ -52,11 +52,11 @@ pub enum MoleError {
     Parse { detail: String },
     #[error("Local storage failed: {detail}")]
     Storage { detail: String },
-    /// The real `mo clean` apply is blocked by the dev gate (PLAN.md 06.1):
-    /// the `destructive-clean` feature is off, or the `MOLE_GUI_CLEAN_APPLY`
-    /// env token (and for the Homebrew Mole paths `MOLE_GUI_ALLOW_REAL_MOLE`)
-    /// is missing. Nothing is spawned and no sudo dialog is shown.
-    #[error("Real Mole apply is disabled: build with the destructive-clean feature and set MOLE_GUI_CLEAN_APPLY (plus MOLE_GUI_ALLOW_REAL_MOLE for /opt/homebrew/bin/mo and /usr/local/bin/mo)")]
+    /// The real `mo clean` apply is blocked by the compile-time gate
+    /// (PLAN.md 06.1): this build has no `destructive-clean` feature, or the
+    /// `MOLE_GUI_CLEAN_APPLY=0` kill switch is set. Nothing is spawned and
+    /// no sudo dialog is shown.
+    #[error("Real Mole apply is disabled: this build has no destructive-clean feature (MOLE_GUI_CLEAN_APPLY=0 also disables it)")]
     ApplyDisabled,
     /// The apply arrived with a preview token this scanner did not issue (or
     /// already spent): a fresh `mo clean --dry-run` preview is required first.

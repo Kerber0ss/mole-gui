@@ -25,7 +25,7 @@ library="$rust_dir/libmole_core.a"
 cargo_features=bindgen
 if [[ "${1:-}" == "--apply-gate" ]]; then
     cargo_features=bindgen,destructive-clean
-    echo "WARNING: destructive-clean compiled in; apply unlocks only with MOLE_GUI_CLEAN_APPLY (and MOLE_GUI_ALLOW_REAL_MOLE for Homebrew Mole)." >&2
+    echo "WARNING: destructive-clean compiled in; Clean Apply is enabled (MOLE_GUI_CLEAN_APPLY=0 disables it)." >&2
     shift
 fi
 

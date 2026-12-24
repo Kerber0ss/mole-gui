@@ -13,8 +13,8 @@
 //! The apply runs the CLI itself — one `mo clean`, no deletion in this code
 //! (the 2026-12-22 decision): the GUI only confirms, Mole removes. The real
 //! apply is blocked by a dev gate at its single spawn point (the
-//! `destructive-clean` feature plus the `MOLE_GUI_CLEAN_APPLY` env token,
-//! and `MOLE_GUI_ALLOW_REAL_MOLE` for the standard Homebrew paths); without
+//! `destructive-clean` feature; `MOLE_GUI_CLEAN_APPLY=0` is a kill switch);
+//! without
 //! it nothing is spawned and no sudo dialog appears. The privileged preview
 //! and the admin apply run through [`crate::sudo`]: one pty session carries
 //! `sudo -v` and `mo clean`, so the system dialog and the ticket share the
@@ -299,7 +299,7 @@ impl CleanScanner {
     /// are checked before the write for the same reason: a refused apply
     /// leaves the file exactly as it was.
     ///
-    /// The dev gate is checked at the single spawn point
+    /// The compile-time gate is checked at the single spawn point
     /// ([`run_apply`]): without the `destructive-clean` feature, the
     /// `MOLE_GUI_CLEAN_APPLY` env token (and `MOLE_GUI_ALLOW_REAL_MOLE` for
     /// the standard Homebrew paths) the call returns
@@ -344,7 +344,7 @@ impl CleanScanner {
         // The gate and the cancellation are checked here too so a refused
         // apply never touches the whitelist file; `run_apply` re-checks both
         // at the single spawn point.
-        if !apply_gate_allows(&executable) {
+        if !apply_gate_allows() {
             return Err(MoleError::ApplyDisabled);
         }
         let mut cancelled = self.cancelled.subscribe();
@@ -564,60 +564,41 @@ fn list_mtime(path: &Path) -> Option<SystemTime> {
 // The real apply
 // ---------------------------------------------------------------------------
 
-/// The dev gate of the real apply (PLAN.md 06.1), checked at the single
-/// spawn point: the `destructive-clean` feature must be compiled in, the
-/// `MOLE_GUI_CLEAN_APPLY` env token must be set, and for the standard
-/// Homebrew Mole paths `MOLE_GUI_ALLOW_REAL_MOLE` must be set as well. Any
-/// non-empty value counts; the documented convention is `=1`.
-pub(crate) fn apply_gate_allows(executable: &str) -> bool {
-    apply_gate_allows_with(executable, cfg!(feature = "destructive-clean"), |key| {
+/// The compile-time gate of the real apply (PLAN.md 06.1), checked at the
+/// single spawn point: the `destructive-clean` feature must be compiled in.
+/// Since the 2026-12-24 release decision that is the whole gate — the release
+/// build carries the feature, so Apply works from Finder after the explicit
+/// confirmation dialog. `MOLE_GUI_CLEAN_APPLY=0` (or `false`) is a kill
+/// switch for cautious launches and for the checks that exercise the closed
+/// state; it can only disable, never enable, an apply the build refuses.
+pub(crate) fn apply_gate_allows() -> bool {
+    apply_gate_allows_with(cfg!(feature = "destructive-clean"), |key| {
         std::env::var(key).ok()
     })
 }
 
 /// The gate as a pure decision, so the matrix is testable without the
-/// process environment: `env` yields the raw value of a key (or `None`);
-/// empty and whitespace-only values do not count as set.
+/// process environment: `env` yields the raw value of a key (or `None`).
 pub(crate) fn apply_gate_allows_with(
-    executable: &str,
     feature_on: bool,
     env: impl Fn(&str) -> Option<String>,
 ) -> bool {
-    let set = |key: &str| {
-        env(key)
-            .is_some_and(|value| !value.trim().is_empty())
-    };
     if !feature_on {
         return false;
     }
-    if !set("MOLE_GUI_CLEAN_APPLY") {
-        return false;
-    }
-    if is_standard_homebrew_mole(executable) && !set("MOLE_GUI_ALLOW_REAL_MOLE") {
-        return false;
-    }
-    true
-}
-
-/// The executable sits at one of the two standard Homebrew locations: the
-/// real Mole, so the extra `MOLE_GUI_ALLOW_REAL_MOLE` token is required.
-fn is_standard_homebrew_mole(executable: &str) -> bool {
-    executable == "/opt/homebrew/bin/mo" || executable == "/usr/local/bin/mo"
+    !env("MOLE_GUI_CLEAN_APPLY").is_some_and(|value| {
+        let value = value.trim();
+        value == "0" || value.eq_ignore_ascii_case("false")
+    })
 }
 
 /// Whether the real `mo clean` apply is unlocked right now: the
-/// `destructive-clean` feature compiled in and the `MOLE_GUI_CLEAN_APPLY`
-/// env token set. The standard Homebrew paths additionally require
-/// `MOLE_GUI_ALLOW_REAL_MOLE`, which is path-specific and enforced at the
-/// spawn point; `apply` reports [`MoleError::ApplyDisabled`] when it is
-/// missing there. The interface keeps the Apply button unavailable while
-/// this is false.
+/// `destructive-clean` feature is compiled in and the kill switch is not
+/// set. The interface keeps the Apply button unavailable while this is
+/// false; `apply` reports [`MoleError::ApplyDisabled`] as well.
 #[uniffi::export]
 pub fn clean_apply_available() -> bool {
-    cfg!(feature = "destructive-clean")
-        && std::env::var("MOLE_GUI_CLEAN_APPLY")
-            .ok()
-            .is_some_and(|value| !value.trim().is_empty())
+    apply_gate_allows()
 }
 
 /// The single spawn point of the real `mo clean` (PLAN.md 06.1): the gate is
@@ -632,7 +613,7 @@ async fn run_apply(
     with_admin: bool,
     mut cancelled: watch::Receiver<bool>,
 ) -> Result<CleanApplyData, MoleError> {
-    if !apply_gate_allows(executable) {
+    if !apply_gate_allows() {
         return Err(MoleError::ApplyDisabled);
     }
     // Cancelled before the spawn: nothing is created, nothing is deleted.
@@ -2827,35 +2808,25 @@ exec /bin/sleep 30"#,
                     .map(|(_, value)| value.clone())
             }
         };
-        let token = &[("MOLE_GUI_CLEAN_APPLY", "1")];
-        let both = &[("MOLE_GUI_CLEAN_APPLY", "1"), ("MOLE_GUI_ALLOW_REAL_MOLE", "1")];
-        let homebrew_arm = "/opt/homebrew/bin/mo";
-        let homebrew_intel = "/usr/local/bin/mo";
 
-        // Feature off: nothing passes, whatever the env carries.
-        assert!(!apply_gate_allows_with(homebrew_arm, false, env_with(both)));
-        assert!(!apply_gate_allows_with("/tmp/stub-mo", false, env_with(token)));
-        // Feature on, no token: blocked.
-        assert!(!apply_gate_allows_with(homebrew_arm, true, env_with(&[])));
-        // Token, Homebrew path without the second token: blocked.
-        assert!(!apply_gate_allows_with(homebrew_arm, true, env_with(token)));
-        assert!(!apply_gate_allows_with(homebrew_intel, true, env_with(token)));
-        // Token plus the second token: open, on both Homebrew paths.
-        assert!(apply_gate_allows_with(homebrew_arm, true, env_with(both)));
-        assert!(apply_gate_allows_with(homebrew_intel, true, env_with(both)));
-        // A non-Homebrew path needs only the token.
-        assert!(apply_gate_allows_with("/tmp/stub-mo", true, env_with(token)));
-        // Empty and whitespace-only values do not count.
-        assert!(!apply_gate_allows_with(
-            homebrew_arm,
-            true,
-            env_with(&[("MOLE_GUI_CLEAN_APPLY", "  "), ("MOLE_GUI_ALLOW_REAL_MOLE", "1")])
-        ));
-        assert!(!apply_gate_allows_with(
-            homebrew_arm,
-            true,
-            env_with(&[("MOLE_GUI_CLEAN_APPLY", "1"), ("MOLE_GUI_ALLOW_REAL_MOLE", "")])
-        ));
+        // Feature off (a normal development build): nothing passes, whatever
+        // the environment carries — an env value can only disable, never
+        // enable.
+        assert!(!apply_gate_allows_with(false, env_with(&[])));
+        assert!(!apply_gate_allows_with(false, env_with(&[("MOLE_GUI_CLEAN_APPLY", "1")])));
+
+        // Feature on (the release build and the checks): open by default.
+        assert!(apply_gate_allows_with(true, env_with(&[])));
+        assert!(apply_gate_allows_with(true, env_with(&[("MOLE_GUI_CLEAN_APPLY", "1")])));
+
+        // The kill switch disables it, and cannot be spelled to enable a
+        // feature-off build.
+        for value in ["0", " false ", "FALSE"] {
+            assert!(!apply_gate_allows_with(
+                true,
+                env_with(&[("MOLE_GUI_CLEAN_APPLY", value)])
+            ), "kill switch: {value:?}");
+        }
     }
 
     /// Serializes the tests that read or write the process environment
@@ -2904,7 +2875,8 @@ fi"#,
         let home_str = home.to_string_lossy().into_owned();
 
         let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-        unsafe { std::env::remove_var("MOLE_GUI_CLEAN_APPLY") };
+        // The kill switch closes the gate in a feature-on check build too.
+        unsafe { std::env::set_var("MOLE_GUI_CLEAN_APPLY", "0") };
 
         let scanner = CleanScanner::new();
         let preview = scanner
@@ -2949,7 +2921,8 @@ fi"#,
         let home_str = home.to_string_lossy().into_owned();
 
         let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-        unsafe { std::env::remove_var("MOLE_GUI_CLEAN_APPLY") };
+        // The kill switch closes the gate in a feature-on check build too.
+        unsafe { std::env::set_var("MOLE_GUI_CLEAN_APPLY", "0") };
 
         let scanner = CleanScanner::new();
         // No scan yet: nothing is fresh.
@@ -3835,7 +3808,8 @@ fi"#,
         fs::write(&whitelist, "# header\nFINDER_METADATA\n").expect("seed");
 
         let _guard = ENV_LOCK.lock().unwrap_or_else(|error| error.into_inner());
-        unsafe { std::env::remove_var("MOLE_GUI_CLEAN_APPLY") };
+        // The kill switch closes the gate in a feature-on check build too.
+        unsafe { std::env::set_var("MOLE_GUI_CLEAN_APPLY", "0") };
 
         let scanner = CleanScanner::new();
         let preview = scanner
