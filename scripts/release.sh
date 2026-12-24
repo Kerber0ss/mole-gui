@@ -139,7 +139,7 @@ if [[ -f "$icon_src" ]]; then
     cp "$icon_src" "$app/Contents/Resources/AppIcon.icns"
     # Set, not Add: the base Info.plist already carries the key so the debug
     # bundle shows the icon too; Set replaces it instead of duplicating it.
-    /usr/libexec/PlistBuddy -c 'Set :CFBundleIconFile string AppIcon' \
+    /usr/libexec/PlistBuddy -c 'Set :CFBundleIconFile AppIcon' \
         "$app/Contents/Info.plist"
     echo "Icon: Contents/Resources/AppIcon.icns copied, CFBundleIconFile set."
 else
