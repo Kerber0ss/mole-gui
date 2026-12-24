@@ -994,7 +994,9 @@ final class AppsModel: ObservableObject {
                                  label: CleanModel.displayName(of: path),
                                  detail: path,
                                  size: localizedByteLabel(item.sizeBytes,
-                                                          fallback: item.sizeLabel))
+                                                          fallback: item.sizeLabel),
+                                 sizeBytes: item.sizeBytes,
+                                 modified: modified[path])
         }
         let heading = data.appName.isEmpty ? entry.name : data.appName
         return OperationPreview(heading: heading, summary: nil, items: items)

@@ -420,7 +420,19 @@ struct CleanView: View {
                 case .category(let name):
                     if let category = clean.preview?.categories
                         .first(where: { $0.name == name }) {
-                        ForEach(category.items, id: \.path) { item in
+                        // B2: the preview list's ordering — by name, byte
+                        // size or modification date; the choice lives in the
+                        // model and survives repaints.
+                        Picker(l10n.string("preview.sort"),
+                               selection: Binding(get: { clean.itemSortMode },
+                                                  set: { clean.itemSortMode = $0 })) {
+                            Text(l10n.string("preview.sort.name")).tag(CleanItemSortMode.name)
+                            Text(l10n.string("preview.sort.size")).tag(CleanItemSortMode.size)
+                            Text(l10n.string("preview.sort.date")).tag(CleanItemSortMode.date)
+                        }
+                        .pickerStyle(.menu)
+                        .frame(maxWidth: 180)
+                        ForEach(clean.sortedItems(category.items), id: \.path) { item in
                             cleanItemRow(item)
                         }
                     }

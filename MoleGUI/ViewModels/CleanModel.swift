@@ -12,6 +12,15 @@ enum CleanScanState: Equatable {
     case failed
 }
 
+/// The ordering of a Clean preview list (B2): by name, byte size or
+/// modification date. The choice belongs to the screen and is kept by the
+/// model, so a repaint never reorders the list under the pointer.
+enum CleanItemSortMode: String, CaseIterable, Hashable {
+    case name
+    case size
+    case date
+}
+
 /// The state of one preview row: whether this run removes the item, the
 /// row's checkbox excluded it from this run only, or the whitelist protects
 /// it. The totals recompute from these statuses alone — a selection or a
@@ -112,6 +121,12 @@ final class CleanModel: ObservableObject {
     /// scope, not view-local state — and only a successful preview changes
     /// it (a failed privileged attempt leaves the previous scope standing).
     @Published private(set) var systemScopeActive = false
+    /// The ordering of the drilled category's item list (B2).
+    @Published var itemSortMode: CleanItemSortMode = .size
+    /// The modification times of the preview items, measured once off the
+    /// main actor after a scan (the CLI prints no dates): the date ordering
+    /// reads these, and a path without one sorts last.
+    @Published private(set) var itemDates: [String: Date] = [:]
     /// The localized reason the last whitelist-editor change was refused (an
     /// invalid or duplicate pattern), or nil. The interface shows it under
     /// the editor's field.
@@ -400,6 +415,8 @@ final class CleanModel: ObservableObject {
         // A fresh preview is a fresh run: the previous selection does not
         // carry over — the new list may not even contain those paths.
         deselectedPaths = []
+        let itemPaths = data.categories.flatMap { $0.items.map(\.path) }
+        itemDates = await Task.detached { Self.modifiedDates(paths: itemPaths) }.value
         scanState = .ready
         return Self.flatOperationPreview(of: data, heading: localization.string("clean.heading"))
     }
@@ -617,6 +634,53 @@ final class CleanModel: ObservableObject {
     /// The number of excluded items — for the «excluded: …» line.
     var excludedCount: Int {
         allPreviewItems.filter { !isCounted(path: $0.path) }.count
+    }
+
+    /// The items of one category in the chosen order (B2): largest/newest
+    /// first, unknown sizes and dates last, ties by name — deterministic.
+    func sortedItems(_ items: [CleanItem]) -> [CleanItem] {
+        let byName: (CleanItem, CleanItem) -> Bool = {
+            CleanModel.displayName(of: $0.path)
+                .localizedStandardCompare(CleanModel.displayName(of: $1.path))
+                == .orderedAscending
+        }
+        switch itemSortMode {
+        case .name:
+            return items.sorted(by: byName)
+        case .size:
+            return items.sorted { lhs, rhs in
+                switch (lhs.sizeBytes, rhs.sizeBytes) {
+                case let (left?, right?):
+                    return left == right ? byName(lhs, rhs) : left > right
+                case (_?, nil): return true
+                case (nil, _?): return false
+                case (nil, nil): return byName(lhs, rhs)
+                }
+            }
+        case .date:
+            return items.sorted { lhs, rhs in
+                switch (itemDates[lhs.path], itemDates[rhs.path]) {
+                case let (left?, right?):
+                    return left == right ? byName(lhs, rhs) : left > right
+                case (_?, nil): return true
+                case (nil, _?): return false
+                case (nil, nil): return byName(lhs, rhs)
+                }
+            }
+        }
+    }
+
+    /// The modification times of the given paths, read off the main actor.
+    nonisolated static func modifiedDates(paths: [String]) -> [String: Date] {
+        var dates: [String: Date] = [:]
+        for path in paths where dates[path] == nil {
+            if let date = try? URL(fileURLWithPath: path)
+                .resourceValues(forKeys: [.contentModificationDateKey])
+                .contentModificationDate {
+                dates[path] = date
+            }
+        }
+        return dates
     }
 
     private var allPreviewItems: [CleanItem] {
@@ -1085,7 +1149,8 @@ final class CleanModel: ObservableObject {
                               label: displayName(of: item.path),
                               detail: item.path,
                               size: localizedByteLabel(item.sizeBytes,
-                                                       fallback: item.sizeLabel))
+                                                       fallback: item.sizeLabel),
+                              sizeBytes: item.sizeBytes)
             }
         }
         return OperationPreview(heading: heading, summary: data.summary, items: items)

@@ -44,6 +44,10 @@
 "operation.tryAgain" = "Try again";
 "operation.retryPreview" = "Retry preview";
 "operation.emptyPreview" = "The preview listed no items.";
+"preview.sort" = "Sort";
+"preview.sort.name" = "Name";
+"preview.sort.size" = "Size";
+"preview.sort.date" = "Date";
 "operation.progress" = "%1$d of %2$d";
 "operation.progress.label" = "Apply progress";
 "operation.applied" = "Applied";

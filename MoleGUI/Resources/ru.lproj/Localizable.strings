@@ -44,6 +44,10 @@
 "operation.tryAgain" = "Повторить";
 "operation.retryPreview" = "Повторить предпросмотр";
 "operation.emptyPreview" = "Предпросмотр не содержит объектов.";
+"preview.sort" = "Сортировка";
+"preview.sort.name" = "Имя";
+"preview.sort.size" = "Размер";
+"preview.sort.date" = "Дата";
 "operation.progress" = "%1$d из %2$d";
 "operation.progress.label" = "Ход применения";
 "operation.applied" = "Применено";

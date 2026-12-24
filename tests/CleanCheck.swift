@@ -63,6 +63,9 @@ struct CleanCheck {
         try await labeled("scanner non-zero exit") { try await checkScannerNonZeroExit() }
         try await labeled("scanner cancel reaps child") { try await checkScannerCancel() }
         try await labeled("scanner preview tokens") { try await checkScannerPreviewTokens() }
+        try await labeled("item sorting") {
+            try await checkItemSorting(resourcePath: resourcePath)
+        }
         try await labeled("privileged preview on stub pty") {
             try await checkScannerSystemPreview()
         }
@@ -378,6 +381,82 @@ struct CleanCheck {
                     "a refused token never spawns the CLI")
     }
 
+    /// B2: the preview list orders by name, byte size or modification date,
+    /// deterministically, with the model keeping the choice and the dates
+    /// measured from the real files (the CLI prints no dates).
+    @MainActor
+    private static func checkItemSorting(resourcePath: String) async throws {
+        let fixture = try Fixture(name: "sorting")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let caches = home.appendingPathComponent("Library/Caches", isDirectory: true)
+        try FileManager.default.createDirectory(at: caches, withIntermediateDirectories: true)
+        let alpha = caches.appendingPathComponent("a-small.txt")
+        let beta = caches.appendingPathComponent("b-medium.txt")
+        let gamma = caches.appendingPathComponent("c-big.txt")
+        for (url, body) in [(alpha, "a"), (beta, "bb"), (gamma, "ggg")] {
+            try body.write(to: url, atomically: true, encoding: .utf8)
+        }
+        let now = Date()
+        try FileManager.default.setAttributes([.modificationDate: now],
+                                               ofItemAtPath: alpha.path)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-7200)],
+                                               ofItemAtPath: beta.path)
+        try FileManager.default.setAttributes([.modificationDate: now.addingTimeInterval(-3600)],
+                                               ofItemAtPath: gamma.path)
+        let script = try fixture.script(named: "mo-sort", body: """
+            [ "$1" = "clean" ] && [ "$2" = "--dry-run" ] || exit 2
+            mkdir -p "$HOME/.config/mole"
+            cat > "$HOME/.config/mole/clean-list.txt" <<'MOLE_LIST'
+            === Caches ===
+            \(alpha.path)  # 1KB
+            \(beta.path)  # 2KB
+            \(gamma.path)  # 3KB
+
+            MOLE_LIST
+            printf 'Dry run complete\n'
+            """)
+        let history = HistoryModel(path: fixture.directory
+            .appendingPathComponent("history.sqlite3").path)
+        let model = CleanModel(history: history)
+        model.setLocalization(L10n(languageIdentifier: "en",
+                                   table: L10n.table(language: "en",
+                                                     resourcePath: resourcePath)))
+        await model.load(executableOverride: script, homeOverride: home.path)
+        let items = try require(model.preview?.categories.first?.items,
+                                "the preview lists one category")
+        try require(items.count == 3, "three items")
+
+        func names(_ items: [CleanItem]) -> [String] {
+            items.map { CleanModel.displayName(of: $0.path) }
+        }
+        model.itemSortMode = .size
+        try require(names(model.sortedItems(items))
+                    == ["c-big.txt", "b-medium.txt", "a-small.txt"],
+                    "size order: \(names(model.sortedItems(items)))")
+        model.itemSortMode = .name
+        try require(names(model.sortedItems(items))
+                    == ["a-small.txt", "b-medium.txt", "c-big.txt"],
+                    "name order: \(names(model.sortedItems(items)))")
+        try require(model.itemDates[alpha.path] != nil,
+                    "the dates were measured for the shown paths")
+        model.itemSortMode = .date
+        try require(names(model.sortedItems(items))
+                    == ["a-small.txt", "c-big.txt", "b-medium.txt"],
+                    "date order: \(names(model.sortedItems(items)))")
+
+        // The shared preview sorter (Apps and Optimize) is deterministic too.
+        let shared = [
+            OperationItem(id: "/x/b", label: "b", detail: nil, size: "2KB", sizeBytes: 2_000),
+            OperationItem(id: "/x/a", label: "a", detail: nil, size: nil),
+            OperationItem(id: "/x/c", label: "c", detail: nil, size: "3KB", sizeBytes: 3_000),
+        ]
+        try require(sortedPreviewItems(shared, by: .size).map(\.label) == ["c", "b", "a"],
+                    "unknown sizes go last")
+        try require(sortedPreviewItems(shared, by: .name).map(\.label) == ["a", "b", "c"],
+                    "name ties sort deterministically")
+    }
+
     /// A privileged preview on a stub pty: `MOLE_GUI_SESSION_PATH` puts a
     /// stub `sudo` and a stub `mo` on the session's path, so the whole
     /// `forkpty` path runs without a real dialog. The session finishes
@@ -472,22 +551,6 @@ struct CleanCheck {
                     "a refused sudo never runs the CLI")
     }
 
-    /// Runs `work` with the session-PATH test seam set, restoring the
-    /// previous value afterwards.
-    private static func withSessionPath<T>(_ path: String,
-                                           _ work: () async throws -> T) async throws -> T {
-        let previous = ProcessInfo.processInfo.environment["MOLE_GUI_SESSION_PATH"]
-        setenv("MOLE_GUI_SESSION_PATH", path, 1)
-        defer {
-            if let previous {
-                setenv("MOLE_GUI_SESSION_PATH", previous, 1)
-            } else {
-                unsetenv("MOLE_GUI_SESSION_PATH")
-            }
-        }
-        return try await work()
-    }
-
     /// The scope pop-up follows the model's resolved scope (B3): user-level
     /// after an ordinary preview, admin after a successful privileged one,
     /// and user-level again after the next ordinary preview. The apply scope
@@ -539,6 +602,22 @@ struct CleanCheck {
         await model.load()
         try require(!model.systemScopeActive,
                     "the next ordinary preview returns to user-level")
+    }
+
+    /// Runs `work` with the session-PATH test seam set, restoring the
+    /// previous value afterwards.
+    private static func withSessionPath<T>(_ path: String,
+                                           _ work: () async throws -> T) async throws -> T {
+        let previous = ProcessInfo.processInfo.environment["MOLE_GUI_SESSION_PATH"]
+        setenv("MOLE_GUI_SESSION_PATH", path, 1)
+        defer {
+            if let previous {
+                setenv("MOLE_GUI_SESSION_PATH", previous, 1)
+            } else {
+                unsetenv("MOLE_GUI_SESSION_PATH")
+            }
+        }
+        return try await work()
     }
 
     // MARK: Model

@@ -7,6 +7,52 @@ struct OperationItem: Equatable, Identifiable {
     let label: String
     let detail: String?
     let size: String?
+    /// The item's byte size and modification time when the producer measured
+    /// them (Clean and Apps do, at preview time): the panel's size/date
+    /// ordering reads these; a preview that carries neither keeps its order
+    /// under those modes by falling back to the name.
+    var sizeBytes: Int64? = nil
+    var modified: Date? = nil
+}
+
+/// The ordering of a deletion preview's item list (B2).
+enum PreviewSortMode: String, CaseIterable, Hashable {
+    case name
+    case size
+    case date
+}
+
+/// The preview items in the chosen order: largest/newest first, unknown
+/// values last, ties by name — deterministic for any input.
+func sortedPreviewItems(_ items: [OperationItem],
+                        by mode: PreviewSortMode) -> [OperationItem] {
+    let byName: (OperationItem, OperationItem) -> Bool = {
+        $0.label.localizedStandardCompare($1.label) == .orderedAscending
+    }
+    switch mode {
+    case .name:
+        return items.sorted(by: byName)
+    case .size:
+        return items.sorted { lhs, rhs in
+            switch (lhs.sizeBytes, rhs.sizeBytes) {
+            case let (left?, right?):
+                return left == right ? byName(lhs, rhs) : left > right
+            case (_?, nil): return true
+            case (nil, _?): return false
+            case (nil, nil): return byName(lhs, rhs)
+            }
+        }
+    case .date:
+        return items.sorted { lhs, rhs in
+            switch (lhs.modified, rhs.modified) {
+            case let (left?, right?):
+                return left == right ? byName(lhs, rhs) : left > right
+            case (_?, nil): return true
+            case (nil, _?): return false
+            case (nil, nil): return byName(lhs, rhs)
+            }
+        }
+    }
 }
 
 /// What a dry-run preview reported before anything is applied.

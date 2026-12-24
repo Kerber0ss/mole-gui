@@ -31,6 +31,10 @@ struct OperationPanel: View {
     /// «Apply».
     var confirmActionLabel: String? = nil
     @Environment(\.l10n) private var l10n
+    /// The item list's ordering (B2): name, byte size or modification date.
+    /// `@StateObject` so the choice survives the pane's re-initializations
+    /// and lives as long as this screen.
+    @StateObject private var sortState = PreviewSortState()
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -127,11 +131,24 @@ struct OperationPanel: View {
                 Text(l10n.string("operation.emptyPreview"))
                     .foregroundStyle(.secondary)
             } else {
+                // B2: the ordering of the deletion preview — by name, byte
+                // size or modification date. The choice belongs to this
+                // screen; the order is deterministic (ties fall back to the
+                // name, unknown sizes and dates go last).
+                if preview.items.count > 1 {
+                    Picker(l10n.string("preview.sort"), selection: $sortState.mode) {
+                        Text(l10n.string("preview.sort.name")).tag(PreviewSortMode.name)
+                        Text(l10n.string("preview.sort.size")).tag(PreviewSortMode.size)
+                        Text(l10n.string("preview.sort.date")).tag(PreviewSortMode.date)
+                    }
+                    .pickerStyle(.menu)
+                    .frame(maxWidth: 180)
+                }
                 // The shared row anatomy (same as the Clean rows, minus the
                 // checkbox and the shield): name with its detail underneath,
                 // then the size. Lazy: a preview can hold many items.
                 LazyVStack(alignment: .leading, spacing: 6) {
-                    ForEach(preview.items) { item in
+                    ForEach(sortedPreviewItems(preview.items, by: sortState.mode)) { item in
                         HStack(alignment: .firstTextBaseline, spacing: 8) {
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.label)
@@ -309,4 +326,11 @@ struct OperationPanel: View {
             }
         }
     }
+}
+
+/// The preview's ordering choice, kept for the life of the screen (no
+/// `@State` macro plugin in this build; the codebase keeps view state in
+/// observable holders).
+private final class PreviewSortState: ObservableObject {
+    @Published var mode: PreviewSortMode = .size
 }
