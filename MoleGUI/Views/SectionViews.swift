@@ -1,4 +1,149 @@
+import AppKit
 import SwiftUI
+
+// MARK: Shared design tokens
+
+extension Color {
+    /// Orange for small text (caption and below): #C55300 in light — the HIG
+    /// 26 high-contrast orange (4.55:1 on white); system orange in dark
+    /// (7.47:1 on the #1E1E1E window background). Source: hig42-design
+    /// color-materials.md, macOS 27 measurements. The warning state is also
+    /// duplicated by its text and by the SF Symbol shape (the banner line and
+    /// `exclamationmark.triangle`), so colour is never the only carrier.
+    /// Pure `.orange` stays for large text only, where 3:1 suffices.
+    static let warningText = Color(nsColor: NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return isDark
+            ? .systemOrange
+            : NSColor(srgbRed: 0xC5 / 255.0, green: 0x53 / 255.0, blue: 0x00 / 255.0,
+                      alpha: 1)
+    })
+
+    /// Green for status icons: #008932 in light — the HIG 26 high-contrast
+    /// green (measured 4.54:1 on white, above the 4.5:1 text minimum);
+    /// system green in dark. The state it marks is also duplicated by its
+    /// text and by the `checkmark.circle.fill` shape, so colour is never the
+    /// only carrier (hig42-design accessibility.md).
+    static let statusSuccess = Color(nsColor: NSColor(name: nil) { appearance in
+        let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+        return isDark
+            ? .systemGreen
+            : NSColor(srgbRed: 0x00 / 255.0, green: 0x89 / 255.0, blue: 0x32 / 255.0,
+                      alpha: 1)
+    })
+}
+
+// MARK: Shared motion
+
+extension View {
+    /// Cross-fades a content swap with `.smooth` — the utility-app default,
+    /// never `.bouncy` — and swaps instantly when Reduce Motion is on instead
+    /// (hig42-design macos-components.md §9.2). Apply it to the view whose
+    /// branches swap on `value` (a phase or state switch).
+    func smoothPhaseChange<V: Equatable>(for value: V) -> some View {
+        modifier(SmoothPhaseChange(value: value))
+    }
+}
+
+/// The Reduce-Motion-aware cross-fade behind `smoothPhaseChange(for:)`.
+private struct SmoothPhaseChange<V: Equatable>: ViewModifier {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let value: V
+
+    func body(content: Content) -> some View {
+        content
+            .transition(.opacity)
+            .animation(reduceMotion ? nil : .smooth, value: value)
+    }
+}
+
+// MARK: Shared drill-down navigation
+
+/// One section's drill-down stack path (HIG: a pushed list lives in the same
+/// window, not a new one). The build resolves no macro plugin for `@State`, so
+/// the path lives in an observable holder owned by the app-lifetime model and
+/// therefore survives model ticks and section switches.
+final class DrillNavigation: ObservableObject {
+    @Published var path = NavigationPath()
+    /// The parallel id trail of the pushed rows — the highlight of the row
+    /// whose pane is on top. Kept in step by the section's path binding.
+    @Published var idTrail: [String] = []
+}
+
+/// The id of the row the pointer hovers in a drill list. One shared holder
+/// keeps the highlight honest without per-row view state.
+final class DrillHoverState: ObservableObject {
+    @Published var id: String?
+}
+
+/// One System-Settings-style drill row: the name on the left, secondary meta,
+/// an optional status badge and a trailing chevron on the right; the whole row
+/// is the push target. The row highlights while the pointer is over it or
+/// while its pane is on top of the stack, like system list rows (hig42-design
+/// macos-components.md §1 split views, §6.3). The vertical padding keeps the
+/// hit target at the 28pt minimum.
+struct DrillRowView: View {
+    @EnvironmentObject private var hover: DrillHoverState
+    let id: String
+    let name: String
+    /// The row's leading monochrome symbol (hig42-design §10: outline
+    /// variants suit lists). It covers everything the row holds.
+    let symbolName: String
+    var meta: String? = nil
+    var badgeText: String? = nil
+    var active: Bool = false
+    let action: () -> Void
+
+    var body: some View {
+        let highlighted = hover.id == id || active
+        Button(action: action) {
+            HStack(spacing: 10) {
+                Image(systemName: symbolName)
+                    .font(.title3)
+                    .foregroundStyle(.secondary)
+                    .frame(width: 24, alignment: .center)
+                    .accessibilityHidden(true)
+                Text(name)
+                    .font(.body)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 8)
+                if let meta {
+                    Text(meta)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+                if let badgeText {
+                    Text(badgeText)
+                        .font(.caption2)
+                        .padding(.horizontal, 6)
+                        .padding(.vertical, 2)
+                        .background(.quaternary, in: Capsule())
+                }
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+            .padding(.horizontal, 8)
+            .padding(.vertical, 13)
+            // The System-Settings row height: comfortable, and far above the
+            // 28pt hit minimum (macos-components.md §1, §6.3).
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .contentShape(Rectangle())
+            .background(highlighted
+                        ? Color.primary.opacity(0.08)
+                        : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            hover.id = inside ? id : (hover.id == id ? nil : hover.id)
+        }
+    }
+}
 
 /// Sidebar destinations. The five Mole sections keep their CLI names in every
 /// language; Settings and History are localized.
@@ -47,8 +192,9 @@ struct SectionPlaceholderView: View {
     let item: SidebarItem
 
     var body: some View {
-        EmptyStatePane(text: l10n.string("section.notConnected"),
-                       symbolName: item.symbolName)
+        EmptyStatePane(symbolName: item.symbolName,
+                       title: item.title(l10n),
+                       description: l10n.string("section.notConnected"))
     }
 }
 
@@ -59,20 +205,44 @@ struct SectionPlaceholderView: View {
 struct HistoryView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.l10n) private var l10n
-    /// The build resolves no macro plugin for `@State` (the codebase keeps
-    /// view state in observable holders), so the confirmation flag lives here.
-    @ObservedObject private var clearConfirmation = ClearConfirmationState()
+    /// The confirmation flag of the history-clear dialog. `@StateObject`: once
+    /// per view identity, so the open dialog survives the monitor ticks that
+    /// re-initialize the pane (round-6 review M1).
+    @StateObject private var clearConfirmation = ClearConfirmationState()
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 16) {
-                localSection
-                Divider()
-                moleSection
-            }
-            .padding()
-            .frame(maxWidth: .infinity, alignment: .leading)
+        // The detail pane pushes a record's details in the same window (HIG:
+        // "don't open new windows by default"); the system back button and the
+        // window title follow the stack.
+        NavigationStack(path: drillBinding) {
+            rootPane
+                .navigationDestination(for: HistoryDrill.self) { target in
+                    drilledPane(target)
+                }
         }
+    }
+
+    private var rootPane: some View {
+        // The empty pane is the centered block (§8): it fills the pane
+        // instead of riding the scroll view, which pins its content to the
+        // top edge.
+        Group {
+            if model.history.records.isEmpty {
+                EmptyStatePane(symbolName: "clock.arrow.circlepath",
+                               title: l10n.string("history.emptyTitle"),
+                               description: l10n.string("history.empty"),
+                               actionLabel: l10n.string("history.refresh")) {
+                    model.history.refresh()
+                    Task { await model.history.refreshMoleHistory() }
+                }
+            } else {
+                scrollHost
+            }
+        }
+        // HIG §1: one title above the whole split view — the pane owns it and
+        // pushed panes override it with the nested list's name (§5).
+        .navigationTitle(SidebarItem.history.title(model.l10n))
+        .toolbar { sectionToolbar }
         .task {
             model.history.refresh()
             await model.history.refreshMoleHistory()
@@ -86,6 +256,60 @@ struct HistoryView: View {
         }
     }
 
+    private var scrollHost: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                localSection
+                Divider()
+                moleSection
+            }
+            .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        // macOS 27 scroll edge effect (one edge effect per view).
+        .scrollEdgeEffectStyle(.automatic, for: .top)
+    }
+
+    /// The stack path binding: the app-lifetime holder owns the path so a push
+    /// survives model ticks and section switches; the setter keeps the id
+    /// trail in step for the row highlight.
+    private var drillBinding: Binding<NavigationPath> {
+        Binding(get: { model.historyDrill.path },
+                set: { newValue in
+                    model.historyDrill.path = newValue
+                    model.historyDrill.idTrail = Array(model.historyDrill.idTrail
+                        .prefix(newValue.count))
+                })
+    }
+
+    private func push(_ id: String, _ target: HistoryDrill) {
+        model.historyDrill.path.append(target)
+        model.historyDrill.idTrail.append(id)
+    }
+
+    // MARK: Toolbar
+
+    /// The section action as a toolbar SF Symbol, mirrored by a menu command
+    /// (`MoleCommands`): refreshes both the local reports and Mole's own
+    /// history. `.help` is the icon button's tooltip (§6.1). Round-2 decision
+    /// (coordinator): the system glass chip — see the Clean toolbar comment.
+    @ToolbarContentBuilder
+    private var sectionToolbar: some ToolbarContent {
+        ToolbarItem {
+            let refreshLabel = l10n.string("history.refresh")
+            Button(refreshLabel, systemImage: "arrow.clockwise") {
+                // A second refresh while Mole's history loads would race the
+                // store read; the button is dimmed for the same reason (the
+                // menu command carries the same guard).
+                guard !model.history.isLoadingMoleHistory else { return }
+                model.history.refresh()
+                Task { await model.history.refreshMoleHistory() }
+            }
+            .help(refreshLabel)
+            .disabled(model.history.isLoadingMoleHistory)
+        }
+    }
+
     // MARK: Local reports
 
     private var localSection: some View {
@@ -94,10 +318,8 @@ struct HistoryView: View {
                 Text(l10n.string("history.local"))
                     .font(.headline)
                 Spacer()
-                Button(l10n.string("history.refresh")) {
-                    model.history.refresh()
-                }
-                .controlSize(.small)
+                // Clearing is a content action, not a section action: it stays
+                // in the pane (the toolbar carries the refresh).
                 Button(l10n.string("history.clearLocal")) {
                     clearConfirmation.isPresented = true
                 }
@@ -107,14 +329,36 @@ struct HistoryView: View {
             if let failure = model.history.storeFailure {
                 Text(failureText(failure, mole: false))
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Color.warningText)
             }
             if model.history.records.isEmpty {
-                EmptyStatePane(text: l10n.string("history.empty"),
-                               symbolName: "clock.arrow.circlepath")
+                EmptyStatePane(symbolName: "clock.arrow.circlepath",
+                               title: l10n.string("history.emptyTitle"),
+                               description: l10n.string("history.empty"),
+                               actionLabel: l10n.string("history.refresh")) {
+                    model.history.refresh()
+                    Task { await model.history.refreshMoleHistory() }
+                }
             } else {
-                ForEach(model.history.records, id: \.self) { record in
-                    HistoryRecordRow(record: record)
+                // One System-Settings-style row per record; tapping pushes the
+                // details in the same window (macos-components.md §6.3: at most
+                // one disclosure per view — a pushed list has none).
+                VStack(alignment: .leading, spacing: 2) {
+                    // Lazy: the record list grows with every run; only the
+                    // visible rows build.
+                    LazyVStack(alignment: .leading, spacing: 2) {
+                        ForEach(model.history.records, id: \.self) { record in
+                            let id = "record:\(record.startedAt)"
+                            DrillRowView(id: id,
+                                         name: sectionName(record.section),
+                                         symbolName: sectionSymbol(record.section),
+                                         meta: Self.displayDate(record.startedAt),
+                                         badgeText: statusName(record.status),
+                                         active: model.historyDrill.idTrail.last == id) {
+                                push(id, .record(record.startedAt))
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -124,16 +368,8 @@ struct HistoryView: View {
 
     private var moleSection: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                Text(l10n.string("history.mole"))
-                    .font(.headline)
-                Spacer()
-                Button(l10n.string("history.refresh")) {
-                    Task { await model.history.refreshMoleHistory() }
-                }
-                .controlSize(.small)
-                .disabled(model.history.isLoadingMoleHistory)
-            }
+            Text(l10n.string("history.mole"))
+                .font(.headline)
             if model.history.isLoadingMoleHistory {
                 HStack(spacing: 8) {
                     ProgressView()
@@ -145,12 +381,17 @@ struct HistoryView: View {
             } else if let failure = model.history.moleFailure {
                 Text(failureText(failure, mole: true))
                     .font(.caption)
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Color.warningText)
             } else if let report = model.history.moleReport {
                 moleReportBody(report)
             } else {
-                EmptyStatePane(text: l10n.string("history.mole.empty"),
-                               symbolName: "clock.arrow.circlepath")
+                EmptyStatePane(symbolName: "clock.arrow.circlepath",
+                               title: l10n.string("history.emptyTitle"),
+                               description: l10n.string("history.mole.empty"),
+                               actionLabel: l10n.string("history.refresh")) {
+                    model.history.refresh()
+                    Task { await model.history.refreshMoleHistory() }
+                }
             }
         }
     }
@@ -176,6 +417,7 @@ struct HistoryView: View {
                          [report.sessionCount, report.deletionCount]))
             .font(.caption)
             .foregroundStyle(.secondary)
+            .monospacedDigit()
         if report.sessionCount == 0 && report.deletionCount == 0 {
             Text(l10n.string("history.mole.empty"))
                 .font(.caption)
@@ -216,20 +458,35 @@ struct HistoryView: View {
                 : l10n.string("history.storeError", [detail])
         }
     }
-}
 
-/// View state for the History clear confirmation.
-private final class ClearConfirmationState: ObservableObject {
-    @Published var isPresented = false
-}
+    // MARK: Pushed record pane
 
-/// One locally recorded report: when it ran, in which section, how it ended,
-/// the counts, the volume and the per-item details.
-private struct HistoryRecordRow: View {
-    @Environment(\.l10n) private var l10n
-    let record: HistoryRecord
+    /// One pushed pane: the whole locally recorded report. The window title
+    /// follows the pane (HIG §5); the stack's system back button pops it.
+    @ViewBuilder
+    private func drilledPane(_ target: HistoryDrill) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 6) {
+                switch target {
+                case .record(let startedAt):
+                    if let record = model.history.records
+                        .first(where: { $0.startedAt == startedAt }) {
+                        recordBody(record)
+                    }
+                }
+            }
+            .padding()
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        // macOS 27 scroll edge effect (one edge effect per view).
+        .scrollEdgeEffectStyle(.automatic, for: .top)
+        .navigationTitle(
+            model.history.records
+                .first(where: { $0.startedAt == target.startedAt })
+                .map { sectionName($0.section) } ?? "")
+    }
 
-    var body: some View {
+    private func recordBody(_ record: HistoryRecord) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 8) {
                 Text(Self.displayDate(record.startedAt))
@@ -250,12 +507,14 @@ private struct HistoryRecordRow: View {
                               Int(record.skippedCount), Int(record.failedCount)]))
                 .font(.caption)
                 .foregroundStyle(.secondary)
+                .monospacedDigit()
             if record.totalBytes > 0 {
                 Text(l10n.string("history.record.size",
                                  [ByteCountFormatter.string(fromByteCount: record.totalBytes,
                                                             countStyle: .file)]))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .monospacedDigit()
             }
             if let message = record.message, !message.isEmpty {
                 Text(message)
@@ -264,22 +523,16 @@ private struct HistoryRecordRow: View {
                     .textSelection(.enabled)
             }
             if !record.details.isEmpty {
-                DisclosureGroup(l10n.string("history.details")) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        ForEach(record.details, id: \.self) { detail in
-                            Text(detail)
-                                .font(.caption)
-                                .foregroundStyle(.secondary)
-                                .textSelection(.enabled)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.top, 4)
-                }
+                Text(l10n.string("history.details"))
+                    .font(.headline)
+            }
+            ForEach(record.details, id: \.self) { detail in
+                Text(detail)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
             }
         }
-        .padding(8)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
     }
 
     private func sectionName(_ section: String) -> String {
@@ -292,6 +545,21 @@ private struct HistoryRecordRow: View {
             return l10n.string("history.section.optimize")
         default:
             return section
+        }
+    }
+
+    /// The row's leading monochrome symbol: the icon of the section the
+    /// report belongs to (hig42-design §10).
+    private func sectionSymbol(_ section: String) -> String {
+        switch section {
+        case "clean":
+            return "sparkles"
+        case "apps":
+            return "square.grid.2x2"
+        case "optimize":
+            return "gauge"
+        default:
+            return "clock.arrow.circlepath"
         }
     }
 
@@ -321,22 +589,50 @@ private struct HistoryRecordRow: View {
     }
 }
 
-/// Shared empty-state layout: a symbol matching the pane plus one honest line.
+/// View state for the History clear confirmation.
+private final class ClearConfirmationState: ObservableObject {
+    @Published var isPresented = false
+}
+
+/// The empty-state pane in the standard form (hig42-design macos-components.md
+/// §8): ContentUnavailableView with the section's symbol and title, one
+/// secondary line, and — when the pane has a next step — a single prominent
+/// capsule button inside the component (macOS 26: large buttons are
+/// capsules, §6.1). The system component keeps the centring; a pane never
+/// floats a text and a button on its own.
 struct EmptyStatePane: View {
-    let text: String
     let symbolName: String
+    let title: String
+    let description: String
+    var actionLabel: String? = nil
+    var action: (() -> Void)? = nil
 
     var body: some View {
-        VStack(spacing: 12) {
-            Image(systemName: symbolName)
-                .font(.system(size: 36, weight: .light))
-                .foregroundStyle(.secondary)
-                .accessibilityHidden(true)
-            Text(text)
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
+        ContentUnavailableView {
+            Label(title, systemImage: symbolName)
+        } description: {
+            Text(description)
+        } actions: {
+            if let actionLabel, let action {
+                Button(actionLabel, action: action)
+                    .buttonStyle(.borderedProminent)
+                    .controlSize(.large)
+            }
         }
+        // The empty state fills its pane and centres itself: a host scroll
+        // view must not pin the column to the top edge.
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(24)
+    }
+}
+
+/// A pushed pane in the History detail stack (HIG: drill-down in the same
+/// window). The value is the record's own start timestamp, so a refreshed
+/// history shows an empty pane instead of crashing.
+enum HistoryDrill: Hashable {
+    case record(String)
+
+    var startedAt: String {
+        if case .record(let iso) = self { return iso }
+        return ""
     }
 }

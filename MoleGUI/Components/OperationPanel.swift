@@ -22,14 +22,41 @@ struct OperationPanel: View {
     /// explanation instead (Clean: the release gate or a stale preview).
     /// `nil` keeps the ordinary enabled Apply button.
     var applyGate: String? = nil
+    /// The confirmation card's first line: what the operation consists of
+    /// (Apps: the app and its leftover files). `nil` keeps the generic
+    /// confirmation message alone.
+    var confirmComposition: String? = nil
+    /// The confirmation step's primary label: the concrete verb of this
+    /// operation (Apps: «Удалить и очистить X…»); `nil` keeps the generic
+    /// «Apply».
+    var confirmActionLabel: String? = nil
     @Environment(\.l10n) private var l10n
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            switch controller.phase {
+            // Phase swaps cross-fade with `.smooth` (never `.bouncy`) and go
+            // instant under Reduce Motion (hig42-design macos-components.md
+            // §9.2).
+            phaseContent
+                .smoothPhaseChange(for: controller.phase)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding()
+    }
+
+    @ViewBuilder
+    private var phaseContent: some View {
+        switch controller.phase {
             case .idle:
-                Button(l10n.string("operation.preview")) {
-                    Task { await controller.load() }
+                // The phase's primary action — the only prominent button
+                // here — in the action row's anatomy: the trailing position
+                // the confirm step's primary takes (hig42-design §6.1, §4.4).
+                HStack {
+                    Spacer()
+                    Button(l10n.string("operation.preview")) {
+                        Task { await controller.load() }
+                    }
+                    .buttonStyle(.borderedProminent)
                 }
             case .previewLoading:
                 loadingRow(l10n.string("operation.loading"))
@@ -70,10 +97,7 @@ struct OperationPanel: View {
                     .textSelection(.enabled)
                 reportBody(report)
                 finalRow(withReload: false)
-            }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .padding()
     }
 
     private func loadingRow(_ text: String) -> some View {
@@ -103,20 +127,32 @@ struct OperationPanel: View {
                 Text(l10n.string("operation.emptyPreview"))
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(preview.items) { item in
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(item.label)
-                            if let detail = item.detail {
-                                Text(detail)
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                // The shared row anatomy (same as the Clean rows, minus the
+                // checkbox and the shield): name with its detail underneath,
+                // then the size. Lazy: a preview can hold many items.
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    ForEach(preview.items) { item in
+                        HStack(alignment: .firstTextBaseline, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(item.label)
+                                    .font(.body)
+                                    .lineLimit(1)
+                                    .truncationMode(.middle)
+                                if let detail = item.detail {
+                                    Text(detail)
+                                        .font(.caption)
+                                        .foregroundStyle(.secondary)
+                                        .lineLimit(1)
+                                        .truncationMode(.middle)
+                                        .textSelection(.enabled)
+                                }
                             }
-                        }
-                        Spacer()
-                        if let size = item.size {
-                            Text(size)
-                                .foregroundStyle(.secondary)
+                            Spacer(minLength: 8)
+                            if let size = item.size {
+                                Text(size)
+                                    .foregroundStyle(.secondary)
+                                    .monospacedDigit()
+                            }
                         }
                     }
                 }
@@ -133,7 +169,8 @@ struct OperationPanel: View {
             if showApply {
                 if let applyGate {
                     // The gate (a closed release gate, a stale preview) keeps
-                    // the button unavailable and explains why.
+                    // the button unavailable and explains why; an unavailable
+                    // primary action is not drawn prominent.
                     Button(l10n.string("operation.apply")) {
                         controller.requestConfirmation()
                     }
@@ -143,9 +180,13 @@ struct OperationPanel: View {
                         .font(.caption)
                         .foregroundStyle(.secondary)
                 } else {
+                    // The phase's primary action: the only prominent button
+                    // on the screen (HIG: one or two, and never in the
+                    // toolbar as well).
                     Button(l10n.string("operation.apply")) {
                         controller.requestConfirmation()
                     }
+                    .buttonStyle(.borderedProminent)
                 }
             }
         }
@@ -153,26 +194,43 @@ struct OperationPanel: View {
 
     private var confirmationCard: some View {
         VStack(alignment: .leading, spacing: 10) {
+            // The composition first: what the operation consists of, before
+            // the generic question (hig42-design §8: explain, don't blame).
+            if let confirmComposition {
+                Text(confirmComposition)
+                    .font(.callout)
+            }
             Text(l10n.string("operation.confirm.message"))
             if let confirmNote {
                 Text(confirmNote)
                     .font(.callout)
                     .foregroundStyle(.secondary)
             }
+            // The confirm pair sits at the trailing edge of the card, like a
+            // system sheet's buttons: Cancel to the left of the primary, the
+            // pair right (hig42-design §6.1: «button order puts confirm on the
+            // right with Cancel to its left»; round-6 review I3).
             HStack {
+                Spacer()
                 Button(l10n.string("operation.confirm.cancel")) {
                     controller.cancelConfirmation()
                 }
                 .keyboardShortcut(.cancelAction)
                 // No default keyboard shortcut: an ordinary Enter must never
                 // confirm the applying action.
-                Button(l10n.string("operation.confirm.apply")) {
+                Button(confirmActionLabel ?? l10n.string("operation.confirm.apply")) {
                     controller.applyConfirmed()
                 }
+                // The confirmation step's primary action — prominent in this
+                // phase only, and naming the concrete operation.
+                .buttonStyle(.borderedProminent)
             }
         }
         .padding(10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        // The shared content-card pattern: regular material, continuous
+        // corners, 10–12pt radius band.
+        .background(.regularMaterial,
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     @ViewBuilder
@@ -185,6 +243,7 @@ struct OperationPanel: View {
                 Text(l10n.string("operation.progress", [progress.done, progress.total]))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+                    .monospacedDigit()
                 if let current = progress.current {
                     Text(current)
                         .font(.caption)
@@ -211,7 +270,7 @@ struct OperationPanel: View {
             if !report.failures.isEmpty {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(l10n.string("operation.failedItems"))
-                        .font(.subheadline.weight(.semibold))
+                        .font(.headline)
                     ForEach(report.failures.sorted(by: { $0.key < $1.key }), id: \.key) { entry in
                         Text("\(entry.key): \(entry.value)")
                             .font(.caption)
@@ -226,7 +285,8 @@ struct OperationPanel: View {
     private func reportSection(_ title: String, _ labels: [String]) -> some View {
         VStack(alignment: .leading, spacing: 2) {
             Text("\(title): \(labels.count)")
-                .font(.subheadline.weight(.semibold))
+                .font(.headline)
+                .monospacedDigit()
             ForEach(labels, id: \.self) { label in
                 Text(label)
                     .font(.caption)

@@ -47,7 +47,9 @@ enum LoginItem {
         case .requiresApproval:
             return .requiresApproval
         case .notFound:
-            return .error("The login item service is unavailable.")
+            // An empty detail: the model localizes the service-unavailable
+            // case; a raw English string here would leak into the interface.
+            return .error(String())
         @unknown default:
             return .notRegistered
         }
@@ -71,19 +73,42 @@ extension LoginItemState {
 @MainActor
 final class LoginItemModel: ObservableObject {
     @Published private(set) var isEnabled = false
+    /// The localized error of the last registration outcome, or `nil`.
     @Published private(set) var errorMessage: String?
+    private var lastState: LoginItemState?
+    /// Localization snapshot: the views refresh it when the language changes,
+    /// and the current error is re-rendered with it — the same pattern as the
+    /// section models.
+    private var localization = L10n(languageIdentifier: "en", table: [:])
+
+    /// Snapshot the localization table and re-render the current error.
+    func setLocalization(_ l10n: L10n) {
+        localization = l10n
+        errorMessage = Self.errorText(lastState, l10n: l10n)
+    }
 
     /// Re-read the registration. Never changes anything.
     func refresh() {
         let state = LoginItem.state
+        lastState = state
         isEnabled = state.isEnabled
-        errorMessage = state.errorMessage
+        errorMessage = Self.errorText(state, l10n: localization)
     }
 
     /// Register or unregister, then mirror the resulting state.
     func setEnabled(_ enabled: Bool) {
         let state = LoginItem.setEnabled(enabled)
+        lastState = state
         isEnabled = state.isEnabled
-        errorMessage = state.errorMessage
+        errorMessage = Self.errorText(state, l10n: localization)
+    }
+
+    /// The localized text of a registration error: an empty detail is the
+    /// unavailable service, a carried detail is the system's own message.
+    private static func errorText(_ state: LoginItemState?, l10n: L10n) -> String? {
+        guard case .error(let detail)? = state else { return nil }
+        return detail.isEmpty
+            ? l10n.string("menu.launchAtLoginUnavailable")
+            : l10n.string("menu.launchAtLoginError", [detail])
     }
 }

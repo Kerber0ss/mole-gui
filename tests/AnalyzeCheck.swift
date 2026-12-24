@@ -55,6 +55,7 @@ struct AnalyzeCheck {
         try await labeled("trash gates") { try await checkTrashGates() }
         try await labeled("size helpers") { try checkSizeHelpers() }
         try await labeled("bridge fixture parsing") { try await checkBridgeFixtures(resourcePath: resourcePath) }
+        try await labeled("scan timeout bound") { try await checkTimeoutBound() }
         try await labeled("localization") { try checkLocalizationTables(resourcePath: resourcePath) }
         if live {
             try await labeled("live scan, drill and go up") { try await checkLiveScanDrillUp() }
@@ -526,7 +527,8 @@ struct AnalyzeCheck {
             body: "sed -n '1p' '\(fixtures)/analyze.jsonl'"
         )
         let directory = try await scanner.scan(executable: success,
-                                               path: "/Users/example/Папка A")
+                                               path: "/Users/example/Папка A",
+                                               timeoutSecs: 0)
         try require(directory.path == "/Users/example/Папка A", "path")
         try require(directory.entries.count == 1, "entries")
         try require(directory.entries[0].name == "file.txt", "entry name")
@@ -538,7 +540,8 @@ struct AnalyzeCheck {
             body: "sed -n '2p' '\(fixtures)/analyze.jsonl'"
         )
         let emptyDirectory = try await scanner.scan(executable: empty,
-                                                    path: "/Users/example/Empty")
+                                                    path: "/Users/example/Empty",
+                                                    timeoutSecs: 0)
         try require(emptyDirectory.entries.isEmpty && emptyDirectory.totalSize == 0,
                     "the empty fixture must parse as an empty directory")
 
@@ -547,7 +550,9 @@ struct AnalyzeCheck {
             body: "sed -n '1p' '\(fixtures)/analyze-missing.jsonl'"
         )
         do {
-            _ = try await scanner.scan(executable: missing, path: "/Users/example/Missing")
+            _ = try await scanner.scan(executable: missing,
+                                       path: "/Users/example/Missing",
+                                       timeoutSecs: 0)
             throw CheckFailure(description: "The error object must not parse as a directory")
         } catch MoleError.Failed(_, let detail) {
             try require(detail.contains("no such file or directory"), "detail: \(detail)")
@@ -555,7 +560,7 @@ struct AnalyzeCheck {
 
         let broken = try fixture.script(named: "mo-broken", body: "printf 'not json\\n'")
         do {
-            _ = try await scanner.scan(executable: broken, path: "/x")
+            _ = try await scanner.scan(executable: broken, path: "/x", timeoutSecs: 0)
             throw CheckFailure(description: "Broken JSON must not parse")
         } catch MoleError.Parse(let detail) {
             try require(!detail.isEmpty, "the parse error must explain itself")
@@ -563,10 +568,28 @@ struct AnalyzeCheck {
 
         // A relative scan path is rejected before anything launches.
         do {
-            _ = try await scanner.scan(executable: success, path: "relative/path")
+            _ = try await scanner.scan(executable: success, path: "relative/path",
+                                       timeoutSecs: 0)
             throw CheckFailure(description: "A relative scan path must be rejected")
         } catch MoleError.InvalidPath {
             // The interface maps this to a localized failure.
+        }
+    }
+
+    /// The scan bound travels through the bridge: a child slower than the
+    /// bound its caller passed is killed and reported as [`MoleError::TimedOut`]
+    /// — the adaptive timeout the interface chooses per scan (a chosen path
+    /// runs under the long bound, a standard location under the short one).
+    private static func checkTimeoutBound() async throws {
+        let fixture = try Fixture(name: "timeout-bound")
+        defer { fixture.cleanup() }
+        let slow = try fixture.script(named: "mo-slow", body: "exec /bin/sleep 5")
+        do {
+            _ = try await AnalyzeScanner().scan(executable: slow, path: "/somewhere",
+                                                timeoutSecs: 1)
+            throw CheckFailure(description: "a child past its bound must time out")
+        } catch MoleError.TimedOut {
+            // The interface maps this to a localized failure with its hint.
         }
     }
 
@@ -581,9 +604,7 @@ struct AnalyzeCheck {
                     "EN and RU tables must share the same keys")
 
         let required = [
-            "analyze.start", "analyze.place.home", "analyze.place.desktop",
-            "analyze.place.documents", "analyze.place.downloads",
-            "analyze.place.applications", "analyze.volumes", "analyze.root",
+            "analyze.start", "analyze.root",
             "analyze.scanning", "analyze.rescan", "analyze.total",
             "analyze.overview", "analyze.partial", "analyze.partialHint",
             "analyze.empty", "analyze.largest", "analyze.treemapLabel",

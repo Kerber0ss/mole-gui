@@ -387,10 +387,29 @@ struct AppsCheck {
                                      "the home-expanded bundle item")
         try require(bundleItem.label == "Mole GUI Check.app", "label: \(bundleItem.label)")
         try require(bundleItem.detail == appDir.path)
-        try require(bundleItem.size == "139KB")
         let cacheItem = try require(flat.items.first { $0.id == cacheDir.path },
                                     "the home-expanded cache item")
-        try require(cacheItem.size == "4KB")
+        // The preview carries the size in the locale's own units: the shared
+        // localized rendering of the removal plan's parsed bytes, with the
+        // CLI's raw label as the fallback.
+        let removalItems = try require(model.removalPreview?.items,
+                                       "the typed removal plan")
+        let bundleRemoval = try require(
+            removalItems.first { $0.path.hasSuffix("Mole GUI Check.app") },
+            "the bundle's removal item")
+        try require(bundleItem.size
+                    == (bundleRemoval.sizeBytes
+                        .map { ByteCountFormatter.string(fromByteCount: $0,
+                                                         countStyle: .file) }
+                        ?? bundleRemoval.sizeLabel))
+        let cacheRemoval = try require(
+            removalItems.first { $0.path.contains("Caches") },
+            "the cache's removal item")
+        try require(cacheItem.size
+                    == (cacheRemoval.sizeBytes
+                        .map { ByteCountFormatter.string(fromByteCount: $0,
+                                                         countStyle: .file) }
+                        ?? cacheRemoval.sizeLabel))
 
         // The typed preview is published with the CLI's own text.
         let removal = try require(model.removalPreview, "the typed preview is published")
@@ -570,7 +589,16 @@ struct AppsCheck {
             flat.items.first { $0.id == home.appendingPathComponent(
                 "Library/Caches/org.example.prilozhenie").path },
             "the home-expanded cache item")
-        try require(cache.size == "4MB")
+        // The localized rendering of the removal plan's parsed bytes, with
+        // the CLI's raw label as the fallback.
+        let cacheRemoval = try require(
+            model.removalPreview?.items.first { $0.path.contains("Caches") },
+            "the cache's removal item")
+        try require(cache.size
+                    == (cacheRemoval.sizeBytes
+                        .map { ByteCountFormatter.string(fromByteCount: $0,
+                                                         countStyle: .file) }
+                        ?? cacheRemoval.sizeLabel))
     }
 
     // MARK: Safety rules (no Trash moves)
@@ -1178,11 +1206,12 @@ struct AppsCheck {
         }
 
         let required = [
-            "apps.heading", "apps.idle", "apps.refresh", "apps.scanning",
+            "apps.idle", "apps.refresh", "apps.scanning",
             "apps.empty", "apps.search", "apps.sort", "apps.sort.name",
             "apps.sort.size", "apps.source.homebrew", "apps.running",
             "apps.system", "apps.detail.path", "apps.detail.bundleId",
-            "apps.detail.source", "apps.detail.size", "apps.previewOnly",
+            "apps.detail.source", "apps.detail.sizeApp", "apps.totalToRemove",
+            "apps.previewOnly",
             "apps.confirmNote", "apps.cliOutput", "apps.cancelled",
             "apps.error.unavailable", "apps.error.timedOut", "apps.error.failed",
             "apps.error.launch", "apps.error.generic", "apps.apply.failed",

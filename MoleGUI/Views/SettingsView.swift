@@ -20,6 +20,8 @@ struct SettingsView: View {
                     Text(l10n.string("settings.appearance.light")).tag(AppAppearance.light)
                     Text(l10n.string("settings.appearance.dark")).tag(AppAppearance.dark)
                 }
+            } header: {
+                Text(l10n.string("settings.interface"))
             }
 
             Section {
@@ -30,8 +32,12 @@ struct SettingsView: View {
                             .tag(interval)
                     }
                 }
+                // Grouped forms use mini switches for their toggles
+                // (hig42-design macos-components.md §5, HIG Toggles).
                 ForEach(StatusMetric.allCases) { metric in
                     Toggle(metricTitle(metric), isOn: metricBinding(metric))
+                        .toggleStyle(.switch)
+                        .controlSize(.mini)
                 }
             } header: {
                 Text(l10n.string("settings.monitoring"))
@@ -41,11 +47,15 @@ struct SettingsView: View {
 
             Section {
                 Toggle(l10n.string("settings.showInDock"), isOn: dockBinding)
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
                 Toggle(l10n.string("menu.launchAtLogin"), isOn: loginBinding)
+                    .toggleStyle(.switch)
+                    .controlSize(.mini)
                 if let loginError = model.loginItem.errorMessage {
                     Text(loginError)
                         .font(.caption)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Color.warningText)
                 }
                 Text(l10n.string("menu.launchAtLoginNote"))
                     .font(.caption)
@@ -67,6 +77,11 @@ struct SettingsView: View {
             }
         }
         .formStyle(.grouped)
+        // HIG §1: one title above the whole split view — the pane owns it.
+        .navigationTitle(l10n.string("sidebar.settings"))
+        // The login-item error is localized by the model; keep its snapshot
+        // in step with the language like the section models do.
+        .task(id: l10n.languageIdentifier) { model.loginItem.setLocalization(l10n) }
         .onAppear { model.loginItem.refresh() }
     }
 

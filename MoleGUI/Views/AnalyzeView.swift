@@ -18,49 +18,58 @@ struct AnalyzeView: View {
     private var analyze: AnalyzeModel { model.analyze }
 
     var body: some View {
-        Group {
-            switch contentState {
-            case .start:
-                startPane
-            case .loading:
-                loadingPane
-            case .error:
-                errorPane
-            case .content:
-                contentScroll
+        contentPane
+            // The toolbar and the title live on the pane wrapper, so every
+            // state pane keeps the same toolbar slot and the same window title.
+            .toolbar { sectionToolbar }
+            .navigationTitle(SidebarItem.analyze.title(model.l10n))
+            // Pane swaps cross-fade (.smooth; instant under Reduce Motion).
+            .smoothPhaseChange(for: contentState)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .focusable()
+            .onKeyPress(phases: [.down]) { press in
+                guard press.key == .upArrow, press.modifiers == .command else {
+                    return .ignored
+                }
+                if analyze.canGoUp {
+                    analyze.goUp()
+                }
+                return .handled
             }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .focusable()
-        .onKeyPress(phases: [.down]) { press in
-            guard press.key == .upArrow, press.modifiers == .command else {
-                return .ignored
-            }
-            if analyze.canGoUp {
-                analyze.goUp()
-            }
-            return .handled
-        }
-        .alert(l10n.string("analyze.moveToTrash"), isPresented: Binding(
-            get: { analyze.pendingTrash != nil },
-            set: { if !$0 { analyze.dismissTrash() } }
-        )) {
-            Button(l10n.string("analyze.moveToTrash"), role: .destructive) {
-                if let token = analyze.pendingTrash {
-                    analyze.confirmTrash(token: token)
+            .alert(l10n.string("analyze.moveToTrash"), isPresented: Binding(
+                get: { analyze.pendingTrash != nil },
+                set: { if !$0 { analyze.dismissTrash() } }
+            )) {
+                Button(l10n.string("analyze.moveToTrash"), role: .destructive) {
+                    if let token = analyze.pendingTrash {
+                        analyze.confirmTrash(token: token)
+                    }
+                }
+                Button(l10n.string("operation.cancel"), role: .cancel) {
+                    analyze.dismissTrash()
+                }
+            } message: {
+                if let entry = analyze.pendingTrash?.entry {
+                    Text(l10n.string("analyze.trashConfirm", [entry.name]))
                 }
             }
-            Button(l10n.string("operation.cancel"), role: .cancel) {
-                analyze.dismissTrash()
-            }
-        } message: {
-            if let entry = analyze.pendingTrash?.entry {
-                Text(l10n.string("analyze.trashConfirm", [entry.name]))
-            }
+    }
+
+    @ViewBuilder
+    private var contentPane: some View {
+        switch contentState {
+        case .start:
+            startPane
+        case .loading:
+            loadingPane
+        case .error:
+            errorPane
+        case .content:
+            contentScroll
         }
     }
 
-    private enum ContentState {
+    private enum ContentState: Equatable {
         case start
         case loading
         case error
@@ -76,45 +85,72 @@ struct AnalyzeView: View {
 
     // MARK: Start, loading and error panes
 
+    /// The start state: the standard ContentUnavailableView form (§8) — the
+    /// section's symbol and title, one secondary line, and the single
+    /// prominent capsule action inside the component. The location chooser
+    /// collapses into the system panel: one honest next step per pane, the
+    /// same shape the user's mockup fixes for every empty pane.
     private var startPane: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 10) {
-                Text(l10n.string("analyze.start"))
-                    .foregroundStyle(.secondary)
-                ForEach(analyze.standardPlaces()) { place in
-                    Button {
-                        analyze.load(path: place.url.path)
-                    } label: {
-                        Label(placeName(place), systemImage: placeSymbol(place.kind))
-                    }
+        EmptyStatePane(symbolName: "chart.pie",
+                       title: l10n.string("analyze.emptyTitle"),
+                       description: l10n.string("analyze.start"),
+                       actionLabel: l10n.string("analyze.browse")) {
+            browseForPanel()
+        }
+    }
+
+    /// The empty pane's next step: the system panel; its path goes through
+    /// the same load flow as the menu commands.
+    private func browseForPanel() {
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.prompt = l10n.string("analyze.browse")
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        // A chosen path gets the long scan bound: a whole volume or a deep
+        // home can legitimately scan for minutes (hig42-design §8: a long
+        // operation says what is happening and stays interruptible).
+        analyze.load(path: url.path, profile: .chosen)
+    }
+
+    // MARK: Toolbar
+
+    /// The section action as a toolbar SF Symbol, mirrored by a menu command
+    /// (`MoleCommands`); `.help` is the icon button's tooltip (§6.1). Round-2
+    /// decision (coordinator): the system glass chip — see the Clean toolbar
+    /// comment. While a scan runs the slot offers cancelling instead; the
+    /// rescan needs a directory to rescan.
+    @ToolbarContentBuilder
+    private var sectionToolbar: some ToolbarContent {
+        ToolbarItem {
+            if analyze.isLoading {
+                let cancelLabel = l10n.string("operation.cancel")
+                Button(cancelLabel, systemImage: "xmark.circle") {
+                    analyze.cancel()
                 }
-                let volumes = analyze.externalVolumes()
-                if !volumes.isEmpty {
-                    Divider().padding(.vertical, 4)
-                    Text(l10n.string("analyze.volumes"))
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                    ForEach(volumes, id: \.path) { url in
-                        Button {
-                            analyze.load(path: url.path)
-                        } label: {
-                            Label(url.lastPathComponent, systemImage: "externaldrive")
-                        }
-                    }
+                .help(cancelLabel)
+            } else {
+                let rescanLabel = l10n.string("analyze.rescan")
+                Button(rescanLabel, systemImage: "arrow.clockwise") {
+                    analyze.load(path: analyze.currentPath)
                 }
+                .help(rescanLabel)
+                .disabled(analyze.directory == nil)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding()
         }
     }
 
     private var loadingPane: some View {
         VStack(spacing: 10) {
-            // Indeterminate: Mole reports no progress while it scans.
+            // Indeterminate: Mole reports no progress while it scans. The
+            // elapsed readout keeps the wait honest (§8: progress accurate,
+            // the operation interruptible).
             ProgressView()
             Text(l10n.string("analyze.scanning", [analyze.scanningPath ?? ""]))
                 .foregroundStyle(.secondary)
                 .multilineTextAlignment(.center)
+            elapsedRow
             Button(l10n.string("operation.cancel")) {
                 analyze.cancel()
             }
@@ -123,44 +159,61 @@ struct AnalyzeView: View {
         .padding(24)
     }
 
-    private var errorPane: some View {
-        VStack(spacing: 12) {
-            Image(systemName: "exclamationmark.triangle")
-                .font(.system(size: 32, weight: .light))
-                .foregroundStyle(.orange)
-            Text(failureText(analyze.failure ?? .generic))
-                .foregroundStyle(.secondary)
-                .multilineTextAlignment(.center)
-            HStack(spacing: 10) {
-                Button(l10n.string("operation.tryAgain")) {
-                    analyze.load(path: analyze.lastAttemptedPath ?? NSHomeDirectory())
-                }
-                Button(l10n.string("analyze.anotherLocation")) {
-                    analyze.reset()
-                }
+    /// The elapsed time of the running scan, ticked once a second. The
+    /// timeline re-renders only this row, never the model.
+    @ViewBuilder
+    private var elapsedRow: some View {
+        if let started = analyze.scanStartedAt {
+            TimelineView(.periodic(from: started, by: 1)) { timeline in
+                Text(l10n.string("analyze.elapsed",
+                                 [elapsedText(from: started, to: timeline.date)]))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(24)
     }
 
-    private func placeName(_ place: AnalyzePlace) -> String {
-        switch place.kind {
-        case .home: l10n.string("analyze.place.home")
-        case .desktop: l10n.string("analyze.place.desktop")
-        case .documents: l10n.string("analyze.place.documents")
-        case .downloads: l10n.string("analyze.place.downloads")
-        case .applications: l10n.string("analyze.place.applications")
+    private func elapsedText(from: Date, to: Date) -> String {
+        let seconds = max(0, Int(to.timeIntervalSince(from)))
+        return String(format: "%d:%02d", seconds / 60, seconds % 60)
+    }
+
+    private var errorPane: some View {
+        // The system ContentUnavailableView (macos-components.md §8): the
+        // text states what happened, the description explains how to fix it,
+        // the confirm action (try again) sits on the right and the reset on
+        // the left (§6.1 button order, §4.4).
+        ContentUnavailableView {
+            Label(failureText(analyze.failure ?? .generic),
+                  systemImage: "exclamationmark.triangle")
+                .multilineTextAlignment(.center)
+        } description: {
+            Text(failureHint(analyze.failure ?? .generic))
+                .multilineTextAlignment(.center)
+        } actions: {
+            Button(l10n.string("analyze.anotherLocation")) {
+                analyze.reset()
+            }
+            Button(l10n.string("operation.tryAgain")) {
+                analyze.load(path: analyze.lastAttemptedPath ?? NSHomeDirectory())
+            }
+            .buttonStyle(.borderedProminent)
+            .controlSize(.large)
         }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
-    private func placeSymbol(_ kind: AnalyzePlace.Kind) -> String {
-        switch kind {
-        case .home: "house"
-        case .desktop: "desktopcomputer"
-        case .documents: "doc"
-        case .downloads: "arrow.down.circle"
-        case .applications: "square.grid.2x2"
+    /// The explanation of a failed scan (§8: explain how to fix it, never
+    /// blame). Each failure carries its own next step.
+    private func failureHint(_ failure: AnalyzeFailure) -> String {
+        switch failure {
+        case .unavailable:
+            return l10n.string("analyze.error.unavailableHint")
+        case .timedOut:
+            return l10n.string("analyze.error.timedOutHint")
+        default:
+            return l10n.string("analyze.error.hint")
         }
     }
 
@@ -185,7 +238,12 @@ struct AnalyzeView: View {
                     // An empty result of a partial or unavailable scan is not
                     // emptiness: nothing could be read here.
                     if directory.scanStatus == .complete {
-                        EmptyStatePane(text: l10n.string("analyze.empty"), symbolName: "tray")
+                        EmptyStatePane(symbolName: "tray",
+                                       title: l10n.string("analyze.emptyTitle"),
+                                       description: l10n.string("analyze.empty"),
+                                       actionLabel: l10n.string("analyze.rescan")) {
+                            analyze.load(path: analyze.currentPath)
+                        }
                     } else {
                         noAccessPane
                     }
@@ -210,28 +268,17 @@ struct AnalyzeView: View {
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        // macOS 27 scroll edge effect (one edge effect per view).
+        .scrollEdgeEffectStyle(.automatic, for: .top)
     }
 
     // MARK: Header
 
+    /// The breadcrumbs navigate the treemap; the section name is the window
+    /// title and the rescan/cancel actions live in the toolbar.
     private var header: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                breadcrumbs
-                Spacer()
-                if analyze.isLoading {
-                    Button(l10n.string("operation.cancel")) {
-                        analyze.cancel()
-                    }
-                    .controlSize(.small)
-                } else {
-                    Button(l10n.string("analyze.rescan")) {
-                        analyze.load(path: analyze.currentPath)
-                    }
-                    .controlSize(.small)
-                    .disabled(analyze.directory == nil)
-                }
-            }
+            breadcrumbs
             HStack(spacing: 8) {
                 if let directory = analyze.directory {
                     // A known zero total is a measurement ("0 B"); only a
@@ -242,10 +289,12 @@ struct AnalyzeView: View {
                                          [bytes(Int64(clamping: total))
                                           + (directory.scanStatus == .partial ? " +" : "")]))
                             .font(.callout)
+                            .monospacedDigit()
                     } else {
                         Text(l10n.string("analyze.total",
                                          [l10n.string("analyze.sizeUnknown")]))
                             .font(.callout)
+                            .monospacedDigit()
                     }
                     if directory.overview {
                         Label(l10n.string("analyze.overview"), systemImage: "globe")
@@ -256,7 +305,7 @@ struct AnalyzeView: View {
                         Label(l10n.string("analyze.partial"),
                               systemImage: "exclamationmark.triangle.fill")
                             .font(.caption)
-                            .foregroundStyle(.orange)
+                            .foregroundStyle(Color.warningText)
                     }
                 }
                 Spacer()
@@ -264,13 +313,17 @@ struct AnalyzeView: View {
         }
     }
 
+    /// The breadcrumbs: every segment that leads somewhere is secondary
+    /// meta, and the component the pane shows is Body semibold — the one
+    /// element of the line that is not a link (hig42-design typography
+    /// §1.3: hierarchy by weight and colour, not by size games).
     private var breadcrumbs: some View {
         HStack(spacing: 4) {
             Button {
                 analyze.goTo(index: 0)
             } label: {
                 Text("/")
-                    .fontWeight(.semibold)
+                    .foregroundStyle(.secondary)
             }
             .buttonStyle(.plain)
             .accessibilityLabel(l10n.string("analyze.root"))
@@ -283,6 +336,7 @@ struct AnalyzeView: View {
                     .accessibilityHidden(true)
                 if index == analyze.pathComponents.count - 1 {
                     Text(component)
+                        .font(.body)
                         .fontWeight(.semibold)
                         .lineLimit(1)
                         .truncationMode(.middle)
@@ -291,6 +345,7 @@ struct AnalyzeView: View {
                         analyze.goTo(index: index + 1)
                     }
                     .buttonStyle(.plain)
+                    .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .disabled(analyze.isLoading)
                 }
@@ -307,7 +362,20 @@ struct AnalyzeView: View {
                 .font(.caption)
                 .lineLimit(1)
                 .truncationMode(.middle)
+            // The elapsed readout and the cancel stay next to the running
+            // scan even while the loaded directory keeps being shown (§8).
+            if let started = analyze.scanStartedAt {
+                TimelineView(.periodic(from: started, by: 1)) { timeline in
+                    Text(elapsedText(from: started, to: timeline.date))
+                        .font(.caption)
+                        .monospacedDigit()
+                }
+            }
             Spacer()
+            Button(l10n.string("operation.cancel")) {
+                analyze.cancel()
+            }
+            .controlSize(.small)
         }
         .foregroundStyle(.secondary)
     }
@@ -315,7 +383,7 @@ struct AnalyzeView: View {
     private func failureBanner(_ failure: AnalyzeFailure) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "exclamationmark.triangle")
-                .foregroundStyle(.orange)
+                .foregroundStyle(Color.warningText)
             Text(failureText(failure))
                 .font(.caption)
             Spacer()
@@ -385,8 +453,9 @@ struct AnalyzeView: View {
             .accessibilityLabel(l10n.string("analyze.treemapLabel"))
         }
         .frame(height: 300)
-        .background(palette(for: colorScheme).background, in: RoundedRectangle(cornerRadius: 10))
-        .clipShape(RoundedRectangle(cornerRadius: 10))
+        .background(palette(for: colorScheme).background,
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 
     private func draw(context: GraphicsContext, tiles: [TreemapTile]) {
@@ -396,15 +465,30 @@ struct AnalyzeView: View {
             guard tile.itemIndex < entries.count else { continue }
             let entry = entries[tile.itemIndex]
             let fill: Color
+            let shade: Color
             if entry.isDir {
                 fill = palette.directory
+                shade = palette.directoryShade
             } else if entry.insight {
                 fill = palette.insight
+                shade = palette.insightShade
             } else {
                 fill = palette.file
+                shade = palette.fileShade
             }
             let selected = entry.path == analyze.selectedPath
-            context.fill(Path(tile.rect), with: .color(fill))
+            // A vertical shade instead of one flat fill: a tile that
+            // dominates the map keeps a readable surface, and the darker
+            // bottom only improves the white label's contrast
+            // (hig42-design charts-live-data §4.1: separate adjacent blocks,
+            // round-5 finding: the dominant object was one flat colour).
+            context.fill(
+                Path(tile.rect),
+                with: .linearGradient(Gradient(colors: [fill, shade]),
+                                      startPoint: CGPoint(x: tile.rect.midX,
+                                                          y: tile.rect.minY),
+                                      endPoint: CGPoint(x: tile.rect.midX,
+                                                        y: tile.rect.maxY)))
             context.stroke(
                 Path(tile.rect.insetBy(dx: 0.75, dy: 0.75)),
                 with: .color(selected ? palette.selectedStroke : palette.stroke),
@@ -412,7 +496,7 @@ struct AnalyzeView: View {
             )
             if tile.rect.width > 64, tile.rect.height > 20 {
                 let label = Text(entry.name)
-                    .font(.system(size: 11, weight: .medium))
+                    .font(.caption2)
                     .foregroundStyle(palette.label)
                 // Centered inside the tile; the clip keeps long names inside.
                 let resolved = context.resolve(label)
@@ -448,29 +532,76 @@ struct AnalyzeView: View {
         switch scheme {
         case .dark:
             return TreemapPalette(
-                directory: Color(red: 0.25, green: 0.47, blue: 0.72),
-                file: Color(red: 0.36, green: 0.56, blue: 0.44),
-                insight: Color(red: 0.55, green: 0.42, blue: 0.68),
-                selectedStroke: Color(red: 0.98, green: 0.78, blue: 0.30),
-                stroke: Color.white.opacity(0.28),
-                label: .white,
-                background: Color(red: 0.13, green: 0.13, blue: 0.14))
+                directory: TreemapTokens.darkDirectory,
+                directoryShade: TreemapTokens.darkDirectoryShade,
+                file: TreemapTokens.darkFile,
+                fileShade: TreemapTokens.darkFileShade,
+                insight: TreemapTokens.darkInsight,
+                insightShade: TreemapTokens.darkInsightShade,
+                selectedStroke: TreemapTokens.selectedStroke,
+                stroke: TreemapTokens.darkStroke,
+                label: TreemapTokens.label,
+                background: TreemapTokens.darkBackground)
         default:
             return TreemapPalette(
-                directory: Color(red: 0.36, green: 0.56, blue: 0.79),
-                file: Color(red: 0.45, green: 0.62, blue: 0.50),
-                insight: Color(red: 0.58, green: 0.45, blue: 0.70),
-                selectedStroke: Color(red: 0.85, green: 0.52, blue: 0.10),
-                stroke: Color.black.opacity(0.22),
-                label: .white,
-                background: Color(red: 0.92, green: 0.92, blue: 0.93))
+                directory: TreemapTokens.lightDirectory,
+                directoryShade: TreemapTokens.lightDirectoryShade,
+                file: TreemapTokens.lightFile,
+                fileShade: TreemapTokens.lightFileShade,
+                insight: TreemapTokens.lightInsight,
+                insightShade: TreemapTokens.lightInsightShade,
+                selectedStroke: TreemapTokens.selectedStroke,
+                stroke: TreemapTokens.lightStroke,
+                label: TreemapTokens.label,
+                background: TreemapTokens.lightBackground)
         }
+    }
+
+    /// The treemap colour tokens — named, with their source version (hig42-
+    /// design color-materials.md; the values were checked against the macOS 27
+    /// system colours and the WCAG contrast formula, see
+    /// build/contrast-check.py). Every tile fill keeps the white caption2
+    /// labels at ≥ 4.5:1 and stays ≥ 3:1 against the map background; the
+    /// selection stroke keeps ≥ 3:1 against every fill. Measured ranges —
+    /// light: labels 5.2–6.3, fills-vs-map 4.4–5.3, stroke 3.3–4.0;
+    /// dark: labels 4.9–5.1, fills-vs-map 3.1–3.3, stroke 3.1–3.2.
+    private enum TreemapTokens {
+        // Dark appearance.
+        static let darkDirectory = Color(red: 0.25, green: 0.44, blue: 0.66)
+        static let darkFile = Color(red: 0.31, green: 0.48, blue: 0.38)
+        static let darkInsight = Color(red: 0.50, green: 0.38, blue: 0.62)
+        static let darkBackground = Color(red: 0.13, green: 0.13, blue: 0.14)
+        static let darkStroke = Color.white.opacity(0.28)
+        // Light appearance.
+        static let lightDirectory = Color(red: 0.24, green: 0.42, blue: 0.64)
+        static let lightFile = Color(red: 0.30, green: 0.46, blue: 0.36)
+        static let lightInsight = Color(red: 0.44, green: 0.33, blue: 0.55)
+        static let lightBackground = Color(red: 0.92, green: 0.92, blue: 0.93)
+        static let lightStroke = Color.black.opacity(0.22)
+        // The shaded lower end of each tile's vertical gradient: 78% of the
+        // fill's own components, so the hue identity survives and the white
+        // label keeps or gains contrast on the darker half.
+        static let darkDirectoryShade = Color(red: 0.195, green: 0.343, blue: 0.515)
+        static let darkFileShade = Color(red: 0.242, green: 0.374, blue: 0.296)
+        static let darkInsightShade = Color(red: 0.39, green: 0.296, blue: 0.484)
+        static let lightDirectoryShade = Color(red: 0.187, green: 0.328, blue: 0.499)
+        static let lightFileShade = Color(red: 0.234, green: 0.359, blue: 0.281)
+        static let lightInsightShade = Color(red: 0.343, green: 0.257, blue: 0.429)
+        /// The selection ring: gold in both appearances — ≥ 3:1 against every
+        /// tile fill, and distinct from the default separator by width
+        /// (2.5pt against 0.75pt) as well as colour.
+        static let selectedStroke = Color(red: 0.98, green: 0.78, blue: 0.30)
+        /// Tile labels: white on every fill (≥ 4.5:1 in both appearances).
+        static let label = Color.white
     }
 
     private struct TreemapPalette {
         let directory: Color
+        let directoryShade: Color
         let file: Color
+        let fileShade: Color
         let insight: Color
+        let insightShade: Color
         let selectedStroke: Color
         let stroke: Color
         let label: Color
@@ -495,6 +626,7 @@ struct AnalyzeView: View {
                     .truncationMode(.middle)
                 Text(sizeText(entry))
                     .foregroundStyle(.secondary)
+                    .monospacedDigit()
                 Spacer()
                 Button(l10n.string("analyze.showInFinder")) {
                     showInFinder(entry)
@@ -578,9 +710,11 @@ struct AnalyzeView: View {
         return VStack(alignment: .leading, spacing: 6) {
             if !entries.isEmpty {
                 Text(l10n.string("analyze.largest"))
-                    .font(.subheadline.weight(.semibold))
-                ForEach(entries, id: \.path) { entry in
-                    entryRow(entry)
+                    .font(.headline)
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    ForEach(entries, id: \.path) { entry in
+                        entryRow(entry)
+                    }
                 }
             }
         }
@@ -591,9 +725,11 @@ struct AnalyzeView: View {
         return VStack(alignment: .leading, spacing: 6) {
             if !folders.isEmpty {
                 Text(l10n.string("analyze.unsizedFolders"))
-                    .font(.subheadline.weight(.semibold))
-                ForEach(folders, id: \.path) { entry in
-                    entryRow(entry)
+                    .font(.headline)
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    ForEach(folders, id: \.path) { entry in
+                        entryRow(entry)
+                    }
                 }
             }
         }
@@ -605,14 +741,17 @@ struct AnalyzeView: View {
             Image(systemName: entry.isDir ? "folder" : "doc")
                 .foregroundStyle(.secondary)
             Text(entry.name)
+                .font(.body)
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer()
             Text(percentText(entry))
                 .foregroundStyle(.secondary)
+                .monospacedDigit()
                 .frame(width: 56, alignment: .trailing)
             Text(sizeText(entry))
                 .foregroundStyle(.secondary)
+                .monospacedDigit()
                 .frame(width: 84, alignment: .trailing)
             if entry.isDir {
                 Button(l10n.string("analyze.open")) {
@@ -622,6 +761,8 @@ struct AnalyzeView: View {
             }
         }
         .font(.caption)
+        .padding(.vertical, 8)
+        // The padded row is the tap target: it keeps the 28pt hit minimum.
         .contentShape(Rectangle())
         .onTapGesture {
             analyze.select(entry.path)
@@ -669,32 +810,25 @@ struct AnalyzeView: View {
     // MARK: Panes
 
     private var noAccessPane: some View {
-        VStack(spacing: 10) {
-            Image(systemName: "lock.open.triangle")
-                .font(.system(size: 32, weight: .light))
-                .foregroundStyle(.secondary)
-            Text(l10n.string("analyze.noAccess"))
-                .foregroundStyle(.secondary)
+        ContentUnavailableView {
+            Label(l10n.string("analyze.noAccess"), systemImage: "lock.open.triangle")
                 .multilineTextAlignment(.center)
+        } description: {
             if let directory = analyze.directory, directory.scanStatus == .partial {
                 Text(l10n.string("analyze.partialHint"))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
         }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 30)
     }
 
     private func trashBanner(_ failure: AnalyzeTrashFailure) -> some View {
         HStack(spacing: 8) {
             Image(systemName: "trash.slash")
-                .foregroundStyle(.orange)
+                .foregroundStyle(Color.warningText)
             Text(trashFailureText(failure))
                 .font(.caption)
             Spacer()
-            Button(l10n.string("menu.quickScanClose")) {
+            Button(l10n.string("operation.close")) {
                 analyze.dismissTrashError()
             }
             .controlSize(.small)
@@ -723,7 +857,7 @@ struct AnalyzeView: View {
     // MARK: Formatting
 
     private func bytes(_ value: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: value, countStyle: .file)
+        localizedByteCount(value)
     }
 }
 

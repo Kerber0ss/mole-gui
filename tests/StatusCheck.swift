@@ -305,12 +305,9 @@ struct StatusCheck {
             "metric.temperatures", "metric.temp.cpu", "metric.temp.gpu",
             "metric.temp.battery", "metric.temp.fan",
             "chart.cpu", "chart.memory", "chart.network", "processes.title",
-            "menu.openGUI", "menu.diskMap", "menu.quit",
+            "menu.openGUI", "menu.quit",
             "menu.launchAtLogin", "menu.launchAtLoginNote",
-            "menu.quickScan", "menu.quickScanRunning", "menu.quickScanAgain",
-            "menu.quickScanClose", "menu.quickScanHint", "menu.quickScanNote",
-            "quickscan.unavailable", "quickscan.timedOut", "quickscan.failed",
-            "quickscan.launch", "quickscan.generic",
+            "operation.close",
             "settings.monitoring", "settings.interval", "settings.interval.every",
             "settings.metricsFooter", "settings.system", "settings.showInDock",
             "settings.quit",
@@ -327,8 +324,7 @@ struct StatusCheck {
                     "metric.cpu.load must format three load values")
         for key in ["metric.memory.used", "metric.swap.used", "metric.disk.used",
                     "metric.battery.timeLeft", "metric.temp.cpu", "metric.temp.gpu",
-                    "metric.temp.battery", "metric.temp.fan", "settings.interval.every",
-                    "quickscan.failed", "quickscan.launch"] {
+                    "metric.temp.battery", "metric.temp.fan", "settings.interval.every"] {
             try require((english[key] ?? "").contains("%@"),
                         "\(key) must take a string argument in EN")
             try require((russian[key] ?? "").contains("%@"),

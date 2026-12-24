@@ -3,6 +3,7 @@
 "sidebar.history" = "История";
 
 /* Настройки */
+"settings.interface" = "Интерфейс";
 "settings.language" = "Язык";
 "settings.language.system" = "Системный";
 "settings.appearance" = "Оформление";
@@ -25,12 +26,14 @@
 /* Разделы и история */
 "section.notConnected" = "Раздел пока не подключён.";
 "history.empty" = "Пока нет записанных операций.";
+"history.emptyTitle" = "Нет данных об истории";
 
 /* Общий интерфейс операций */
 "operation.preview" = "Предпросмотр";
 "operation.loading" = "Загрузка предпросмотра…";
 "operation.apply" = "Применить…";
 "operation.cancel" = "Отмена";
+"operation.close" = "Закрыть";
 "operation.confirm.message" = "Применить объекты из предпросмотра? Отмена оставит всё без изменений.";
 "operation.confirm.apply" = "Применить";
 "operation.confirm.cancel" = "Отмена";
@@ -39,6 +42,7 @@
 "operation.done" = "Готово";
 "operation.reload" = "Обновить предпросмотр";
 "operation.tryAgain" = "Повторить";
+"operation.retryPreview" = "Повторить предпросмотр";
 "operation.emptyPreview" = "Предпросмотр не содержит объектов.";
 "operation.progress" = "%1$d из %2$d";
 "operation.progress.label" = "Ход применения";
@@ -49,12 +53,14 @@
 
 /* Раздел Status */
 "status.idle" = "Наблюдение ещё не запущено.";
+"status.emptyTitle" = "Нет данных о статусе";
 "status.connecting" = "Подключение к потоку Mole…";
 "status.live" = "Поток активен";
 "status.reconnecting" = "Поток завершился; переподключение…";
 "status.failed" = "Поток состояния завершился ошибкой.";
 "status.stopped" = "Наблюдение остановлено.";
 "status.waiting" = "Ожидание первого снимка…";
+"status.refresh" = "Обновить";
 
 /* Показатели */
 "metric.cpu" = "CPU";
@@ -91,23 +97,15 @@
 
 /* Меню-бар */
 "menu.openGUI" = "Открыть Mole GUI";
-"menu.diskMap" = "Карта диска (Analyze)";
+
+"menu.settings" = "Настройки…";
+"menu.actions" = "Действия";
 "menu.quit" = "Выйти из Mole GUI";
 "menu.launchAtLogin" = "Запускать при входе";
+"menu.launchAtLoginError" = "Не удалось изменить автозапуск: %@.";
+"menu.launchAtLoginUnavailable" = "Служба автозапуска недоступна.";
 "menu.launchAtLoginNote" = "Чтобы macOS разрешала автозапуск, Mole GUI может потребоваться переместить в папку «Программы».";
-"menu.quickScan" = "Быстрое сканирование";
-"menu.quickScanRunning" = "Сканирование…";
-"menu.quickScanAgain" = "Сканировать снова";
-"menu.quickScanClose" = "Закрыть";
-"menu.quickScanHint" = "Запускает mo clean --dry-run и показывает захваченный предпросмотр.";
-"menu.quickScanNote" = "Только предпросмотр: ничего не удаляется. Побочный эффект — может обновить экспорт clean-list у Mole.";
 
-/* Ошибки быстрого сканирования */
-"quickscan.unavailable" = "Mole CLI не найден.";
-"quickscan.timedOut" = "Быстрое сканирование превысило время ожидания.";
-"quickscan.failed" = "Быстрое сканирование завершилось ошибкой: %@";
-"quickscan.launch" = "Не удалось запустить Mole: %@";
-"quickscan.generic" = "Быстрое сканирование не завершилось.";
 
 /* Наблюдение и система */
 "settings.monitoring" = "Наблюдение";
@@ -120,14 +118,11 @@
 
 /* Раздел Analyze */
 "analyze.start" = "Выберите место для анализа.";
-"analyze.place.home" = "Домашняя папка";
-"analyze.place.desktop" = "Рабочий стол";
-"analyze.place.documents" = "Документы";
-"analyze.place.downloads" = "Загрузки";
-"analyze.place.applications" = "Программы";
-"analyze.volumes" = "Внешние тома";
+"analyze.emptyTitle" = "Нет данных об анализе";
+"analyze.browse" = "Обзор…";
 "analyze.root" = "Корень";
 "analyze.scanning" = "Сканирование %@…";
+"analyze.elapsed" = "Прошло %@";
 "analyze.rescan" = "Пересканировать";
 "analyze.total" = "Всего %@";
 "analyze.overview" = "Обзор этого Mac";
@@ -144,6 +139,9 @@
 "analyze.trashConfirm" = "Переместить «%@» в Корзину? Его можно вернуть из Корзины.";
 "analyze.anotherLocation" = "Выбрать другое место";
 "analyze.error" = "Сканирование не завершилось.";
+"analyze.error.hint" = "Сканирование ничего не изменило. Повторите его или выберите другое место.";
+"analyze.error.unavailableHint" = "Установите Mole или проверьте его PATH, затем повторите сканирование.";
+"analyze.error.timedOutHint" = "Очень большой каталог сканируется долго. Повторите сканирование или выберите место поменьше.";
 "analyze.error.unavailable" = "Mole CLI не найден.";
 "analyze.error.timedOut" = "Сканирование превысило время ожидания.";
 "analyze.error.failed" = "Mole не смог просканировать путь: %@";
@@ -164,13 +162,16 @@
 "clean.idle" = "Запустите предпросмотр, чтобы увидеть, что очистит Mole.";
 "clean.rescan" = "Обновить";
 "clean.cancelled" = "Сканирование очистки отменено.";
-"clean.previewAgain" = "Предпросмотр снова";
+"clean.previewAgain" = "Предпросмотр";
 "clean.previewSummary" = "%1$@ потенциально · объектов: %2$d";
 "clean.staleList" = "Список целей устарел — Mole не обновил его во время этого запуска. Запустите предпросмотр снова, чтобы увидеть сгруппированные объекты.";
 "clean.empty" = "Mole ничего не нашёл для очистки.";
+"clean.emptyTitle" = "Нет данных об очистке";
 "clean.scopeAdmin" = "Область: admin — системные кэши входят в этот предпросмотр.";
 "clean.scopeUser" = "Область: user-level — системным кэшам нужен sudo, и они не входят в этот предпросмотр.";
-"clean.systemPreviewButton" = "Включить системные кэши…";
+"clean.scopeValue" = "user-level";
+"clean.scopeValueAdmin" = "пользователь + система";
+"clean.scopeOptionAdmin" = "Включить системные кэши (sudo)";
 "clean.systemPreviewNote" = "Предпросмотр выполняется в привилегированном сеансе Mole: macOS покажет собственный диалог Touch ID / пароля, GUI ничего не набирает.";
 "clean.protect" = "Защитить";
 "clean.unprotect" = "Убрать из исключений";
@@ -179,6 +180,7 @@
 "clean.exclusionsPlaceholder" = "Путь или шаблон для защиты";
 "clean.exclusionsBrowse" = "Обзор…";
 "clean.exclusionsAdd" = "Добавить";
+"clean.exclusionsAddOpen" = "Добавить…";
 "clean.exclusionsInvalid" = "Шаблон отклонён: %@";
 "clean.exclusionsDuplicate" = "Этот шаблон уже есть в исключениях.";
 "clean.builtinPattern" = "Встроенный";
@@ -186,6 +188,7 @@
 "clean.statusProtected" = "В whitelist";
 "clean.statusExcluded" = "Исключено из этого запуска";
 "clean.excludedSummary" = "Исключено: %1$@ · объектов: %2$d";
+"clean.categorySelection" = "в выборке: %d";
 "clean.excludedNoRescan" = "Пересканировать не нужно — выбор уходит вместе с применением.";
 "clean.confirmExcluded" = "Снятые галки элементы исключаются только из этого запуска: применение защищает их временным блоком в whitelist, который затем удаляется.";
 "clean.cliOutput" = "Вывод CLI";
@@ -204,11 +207,11 @@
 "clean.error.generic" = "Сканирование очистки не завершилось.";
 
 /* Раздел Apps */
-"apps.heading" = "Приложения";
 "apps.idle" = "Обновите список, чтобы увидеть установленные приложения.";
 "apps.refresh" = "Обновить";
 "apps.scanning" = "Чтение списка приложений…";
 "apps.empty" = "Mole не нашёл установленных приложений.";
+"apps.emptyTitle" = "Нет данных о приложениях";
 "apps.search" = "Поиск";
 "apps.sort" = "Сортировка";
 "apps.sort.name" = "Имя";
@@ -219,10 +222,15 @@
 "apps.detail.path" = "Путь";
 "apps.detail.bundleId" = "Bundle ID";
 "apps.detail.source" = "Источник";
-"apps.detail.size" = "Размер";
+"apps.detail.sizeApp" = "Размер приложения";
+"apps.totalToRemove" = "Всего к удалению";
 "apps.previewOnly" = "Homebrew Cask: только предпросмотр. Mole GUI не переносит Cask — удаляйте его через Homebrew.";
 "apps.confirmNote" = "Подтверждённые объекты перемещаются в Корзину; место освободится после её очистки, а очистка Корзины необратима. Защищённые расположения и Корзина не применяются, запущенное приложение не переносится.";
+"apps.confirm.action" = "Удалить и очистить «%@»…";
+"apps.confirm.composition" = "Состав: приложение «%@» и его остаточные файлы — всего %@; всё перемещается в Корзину.";
 "apps.cliOutput" = "Вывод CLI";
+"apps.cliOutputShow" = "Показать вывод CLI";
+"apps.cliOutputHide" = "Скрыть вывод CLI";
 "apps.cancelled" = "Сканирование приложений отменено.";
 "apps.error.unavailable" = "Mole CLI не найден.";
 "apps.error.timedOut" = "Сканирование приложений превысило время ожидания.";
@@ -245,8 +253,9 @@
 "optimize.idle" = "Запустите предпросмотр, чтобы увидеть, что оптимизирует Mole.";
 "optimize.rescan" = "Обновить";
 "optimize.cancelled" = "Сканирование оптимизации отменено.";
-"optimize.previewAgain" = "Предпросмотр снова";
+"optimize.previewAgain" = "Предпросмотр";
 "optimize.empty" = "Mole ничего не нашёл для оптимизации.";
+"optimize.emptyTitle" = "Нет данных об оптимизации";
 "optimize.diagnostics" = "Состояние системы и диагностика";
 "optimize.summary" = "Сводка CLI";
 "optimize.cliOutput" = "Вывод CLI";
@@ -265,6 +274,32 @@
 "optimize.skip.needsAttention" = "нужно внимание: %@";
 "optimize.skip.unavailable" = "недоступно: %@";
 "optimize.skip.planned" = "не выполнялось: %@";
+"optimize.reportLines" = "Строки отчёта задачи";
+"optimize.kind.planned" = "план";
+"optimize.kind.success" = "готово";
+"optimize.kind.attention" = "внимание";
+"optimize.kind.unavailable" = "недоступно";
+"optimize.kind.failed" = "ошибка";
+"optimize.kind.info" = "инфо";
+"optimize.task.finderCacheRefresh" = "Обновление кэшей Finder";
+"optimize.task.appStateCleanup" = "Очистка сохранений приложений";
+"optimize.task.brokenConfigRepair" = "Починка сломанных конфигураций";
+"optimize.task.networkCacheRefresh" = "Обновление сетевого кэша";
+"optimize.task.databaseOptimization" = "Оптимизация баз данных";
+"optimize.task.preventDSStore" = "Запрет .DS_Store в Finder";
+"optimize.task.legacyOverrides" = "Старые переопределения";
+"optimize.task.networkStackRefresh" = "Обновление сетевого стека";
+"optimize.task.permissionRepair" = "Починка прав доступа";
+"optimize.task.spotlightOptimization" = "Оптимизация Spotlight";
+"optimize.task.spotlightOrphanRules" = "Осиротевшие правила Spotlight";
+"optimize.task.periodicMaintenance" = "Периодическое обслуживание";
+"optimize.task.sharedFileLists" = "Общие списки файлов";
+"optimize.task.diskHealth" = "Здоровье диска";
+"optimize.task.loginItems" = "Объекты входа";
+"optimize.task.quarantineDatabaseCleanup" = "Очистка базы карантина";
+"optimize.task.launchAgentsCleanup" = "Очистка Launch Agents";
+"optimize.task.notifications" = "Уведомления";
+"optimize.task.usageData" = "Данные использования";
 
 /* Раздел History */
 "history.local" = "Локальные отчёты";

@@ -626,6 +626,56 @@ final class OptimizeModel: ObservableObject {
         return .unchanged
     }
 
+    /// The display name of a task: the CLI reports its tasks in English, and
+    /// the interface speaks the user's language for the ones the packaged
+    /// report carries (hig42-design typography §1.3 — the interface's own
+    /// strings are localized). A task the map does not know keeps the CLI's
+    /// own name: an honest string beats a guessed translation.
+    nonisolated static func displayName(_ name: String, l10n: L10n) -> String {
+        switch name {
+        case "Finder Cache Refresh":
+            return l10n.string("optimize.task.finderCacheRefresh")
+        case "App State Cleanup":
+            return l10n.string("optimize.task.appStateCleanup")
+        case "Broken Config Repair":
+            return l10n.string("optimize.task.brokenConfigRepair")
+        case "Network Cache Refresh":
+            return l10n.string("optimize.task.networkCacheRefresh")
+        case "Database Optimization":
+            return l10n.string("optimize.task.databaseOptimization")
+        case "Prevent Finder .DS_Store":
+            return l10n.string("optimize.task.preventDSStore")
+        case "Legacy Overrides":
+            return l10n.string("optimize.task.legacyOverrides")
+        case "Network Stack Refresh":
+            return l10n.string("optimize.task.networkStackRefresh")
+        case "Permission Repair":
+            return l10n.string("optimize.task.permissionRepair")
+        case "Spotlight Optimization":
+            return l10n.string("optimize.task.spotlightOptimization")
+        case "Spotlight Orphan Rules":
+            return l10n.string("optimize.task.spotlightOrphanRules")
+        case "Periodic Maintenance":
+            return l10n.string("optimize.task.periodicMaintenance")
+        case "Shared File Lists":
+            return l10n.string("optimize.task.sharedFileLists")
+        case "Disk Health":
+            return l10n.string("optimize.task.diskHealth")
+        case "Login Items":
+            return l10n.string("optimize.task.loginItems")
+        case "Quarantine Database Cleanup":
+            return l10n.string("optimize.task.quarantineDatabaseCleanup")
+        case "Launch Agents Cleanup":
+            return l10n.string("optimize.task.launchAgentsCleanup")
+        case "Notifications":
+            return l10n.string("optimize.task.notifications")
+        case "Usage Data":
+            return l10n.string("optimize.task.usageData")
+        default:
+            return name
+        }
+    }
+
     /// The display labels of a task list, unique among its siblings: a
     /// repeated name carries a ` · #2` (then ` · #3`) suffix so item
     /// identities, report entries and failure keys stay distinct.

@@ -1,0 +1,12 @@
+{
+  "skills": {
+    "hig42-design": {
+      "commit": "e03f77447e3690a3014865f6a2db0a659d4c329b",
+      "computedHash": "97c1f75b45434684c8787fa220994749d64232c6fd76741ceefcf0a340221419",
+      "skillPath": "plugins/hig42-design/skills/hig42-design/SKILL.md",
+      "source": "Okle42/hig42_design",
+      "sourceType": "github"
+    }
+  },
+  "version": 2
+}

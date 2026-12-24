@@ -421,15 +421,21 @@ struct CleanCheck {
         try require(preview.categories[1].items[0].path == cacheFile.path)
 
         // The flat preview: one item per path, labelled by name, with the
-        // full path as detail and the CLI's size label.
+        // full path as detail and the size in the locale's own units — the
+        // shared localized rendering of the parsed bytes, not the CLI's raw
+        // «127KB».
         try require(flat.items.count == 2)
         let first = try require(flat.items.first { $0.id == caches.path }, "the caches item")
         try require(first.label == "example", "label: \(first.label)")
         try require(first.detail == caches.path)
-        try require(first.size == "127KB")
+        try require(first.size
+                    == ByteCountFormatter.string(fromByteCount: 127_000,
+                                                 countStyle: .file))
         let second = try require(flat.items.first { $0.id == cacheFile.path }, "the file item")
         try require(second.label == "cache-file.txt")
-        try require(second.size == "4KB")
+        try require(second.size
+                    == ByteCountFormatter.string(fromByteCount: 4_000,
+                                                 countStyle: .file))
         try require(flat.heading == "Clean", "heading: \(flat.heading)")
 
         // The preview token and the scope travel with the preview: the apply
@@ -2033,7 +2039,7 @@ struct CleanCheck {
             "clean.heading", "clean.idle", "clean.rescan", "clean.cancelled",
             "clean.previewAgain", "clean.previewSummary", "clean.staleList",
             "clean.empty", "clean.scopeAdmin", "clean.scopeUser",
-            "clean.systemPreviewButton", "clean.systemPreviewNote",
+            "clean.systemPreviewNote",
             "clean.protect", "clean.unprotect",
             "clean.checkboxHint", "clean.statusProtected", "clean.statusExcluded",
             "clean.excludedSummary", "clean.excludedNoRescan",

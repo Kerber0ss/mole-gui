@@ -16,7 +16,10 @@ use crate::{strip_ansi, MoleError};
 
 /// Homebrew and the system paths Mole needs to discover `brew` and tools.
 const CHILD_PATH: &str = "/opt/homebrew/bin:/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin";
-/// A single-level scan of a very large directory can still be slow; bound it.
+/// The default bound of a single-level scan. The interface picks the bound per
+/// scan through `scan`'s `timeout_secs`: a standard location keeps the short
+/// default, a user-chosen path — a whole volume or a deep home — passes the
+/// long one. `0` falls back to this constant.
 const SCAN_TIMEOUT_SECS: u64 = 180;
 
 // ---------------------------------------------------------------------------
@@ -88,8 +91,12 @@ impl AnalyzeScanner {
         self.cancelled.send_replace(true);
     }
 
-    /// Scan one directory level. Both paths must be absolute.
-    pub async fn scan(&self, executable: String, path: String) -> Result<AnalyzeDirectory, MoleError> {
+    /// Scan one directory level. Both paths must be absolute. `timeout_secs`
+    /// bounds the child process: the interface passes the bound its scan
+    /// deserves (a standard location the short one, a chosen path the long
+    /// one); `0` falls back to [`SCAN_TIMEOUT_SECS`].
+    pub async fn scan(&self, executable: String, path: String,
+                      timeout_secs: u32) -> Result<AnalyzeDirectory, MoleError> {
         if !Path::new(&executable).is_absolute() {
             return Err(MoleError::RelativePath);
         }
@@ -105,7 +112,7 @@ impl AnalyzeScanner {
             _ = cancelled.wait_for(|cancelled| *cancelled) => Err(MoleError::Cancelled),
             // Dropping the scan future on cancellation drops the child handle,
             // and `kill_on_drop` kills the Mole process with it.
-            result = run_analyze(&executable, &path) => result,
+            result = run_analyze(&executable, &path, timeout_secs) => result,
         }
     }
 }
@@ -114,7 +121,8 @@ impl AnalyzeScanner {
 // Child process
 // ---------------------------------------------------------------------------
 
-async fn run_analyze(executable: &str, path: &str) -> Result<AnalyzeDirectory, MoleError> {
+async fn run_analyze(executable: &str, path: &str,
+                     timeout_secs: u32) -> Result<AnalyzeDirectory, MoleError> {
     let mut command = Command::new(executable);
     command
         .args(["analyze", "--json", path])
@@ -122,7 +130,12 @@ async fn run_analyze(executable: &str, path: &str) -> Result<AnalyzeDirectory, M
         .stdin(Stdio::null())
         .kill_on_drop(true);
 
-    let output = timeout(Duration::from_secs(SCAN_TIMEOUT_SECS), command.output())
+    let bound = if timeout_secs == 0 {
+        SCAN_TIMEOUT_SECS
+    } else {
+        u64::from(timeout_secs)
+    };
+    let output = timeout(Duration::from_secs(bound), command.output())
         .await
         .map_err(|_| MoleError::TimedOut)?
         .map_err(launch_error)?;
@@ -471,8 +484,9 @@ mod tests {
         let dir = scratch("utf8");
         let script = write_script(&dir, "broken-utf8-mo", r#"printf '\377\376\000' "#);
 
+        // `0` keeps the default bound: these stubs finish immediately.
         let error = AnalyzeScanner::new()
-            .scan(script, "/somewhere".to_owned())
+            .scan(script, "/somewhere".to_owned(), 0)
             .await
             .expect_err("invalid UTF-8 must not parse");
         assert!(matches!(error, MoleError::Parse { .. }), "got {error:?}");
@@ -504,7 +518,7 @@ printf '%s\n' '{fixture_line}'"#
         );
 
         let result = AnalyzeScanner::new()
-            .scan(script, "/Users/example/Папка A".to_owned())
+            .scan(script, "/Users/example/Папка A".to_owned(), 0)
             .await
             .expect("scan succeeds");
         assert_eq!(result.path, "/Users/example/Папка A");
@@ -534,7 +548,7 @@ exec /bin/sleep 30"#,
         let scanner = AnalyzeScanner::new();
         let task_scanner = scanner.clone();
         let task = tokio::spawn(async move {
-            task_scanner.scan(script, "/somewhere".to_owned()).await
+            task_scanner.scan(script, "/somewhere".to_owned(), 0).await
         });
 
         // Wait until the child has started and reported its PID.
@@ -573,7 +587,7 @@ exec /bin/sleep 30"#,
     async fn missing_executable_is_not_found() {
         let dir = scratch("missing-exec");
         let missing = dir.join("no-such-mo").to_string_lossy().into_owned();
-        match AnalyzeScanner::new().scan(missing, "/somewhere".to_owned()).await {
+        match AnalyzeScanner::new().scan(missing, "/somewhere".to_owned(), 0).await {
             Err(MoleError::NotFound) => {}
             other => panic!("expected NotFound, got {other:?}"),
         }

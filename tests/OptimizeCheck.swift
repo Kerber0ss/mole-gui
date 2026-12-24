@@ -75,6 +75,7 @@ struct OptimizeCheck {
         }
         try checkClassificationRules()
         try checkLocalizationTables(resourcePath: resourcePath)
+        try checkDisplayNameMapping(resourcePath: resourcePath)
         if live {
             try await labeled("live dry run") { try await checkLiveDryRun() }
         }
@@ -928,6 +929,39 @@ struct OptimizeCheck {
         let moleGUI = (resourcePath as NSString).deletingLastPathComponent
         let repositoryRoot = (moleGUI as NSString).deletingLastPathComponent
         return (repositoryRoot as NSString).appendingPathComponent("docs/cli-fixtures/1.77.0")
+    }
+
+    /// The localized task names: every task the packaged report carries maps
+    /// to a table entry in both languages, the ru row speaks Russian and an
+    /// unknown name keeps the CLI's own text (the interface never guesses).
+    private static func checkDisplayNameMapping(resourcePath: String) throws {
+        let taskKeys = ["finderCacheRefresh", "appStateCleanup", "brokenConfigRepair",
+                        "networkCacheRefresh", "databaseOptimization", "preventDSStore",
+                        "legacyOverrides", "networkStackRefresh", "permissionRepair",
+                        "spotlightOptimization", "spotlightOrphanRules",
+                        "periodicMaintenance", "sharedFileLists", "diskHealth",
+                        "loginItems", "quarantineDatabaseCleanup",
+                        "launchAgentsCleanup", "notifications", "usageData"]
+        let englishTable = L10n.table(language: "en", resourcePath: resourcePath)
+        let russianTable = L10n.table(language: "ru", resourcePath: resourcePath)
+        for key in taskKeys {
+            let full = "optimize.task.\(key)"
+            try require(englishTable[full] != nil, "en table lacks \(full)")
+            try require(russianTable[full] != nil, "ru table lacks \(full)")
+        }
+        let russian = L10n(languageIdentifier: "ru", table: russianTable)
+        let english = L10n(languageIdentifier: "en", table: englishTable)
+        try require(
+            OptimizeModel.displayName("Finder Cache Refresh", l10n: russian)
+                == russian.string("optimize.task.finderCacheRefresh"),
+            "the ru row must carry the table's name")
+        try require(
+            OptimizeModel.displayName("Finder Cache Refresh", l10n: english)
+                == "Finder Cache Refresh",
+            "the en row carries the CLI's own name")
+        try require(
+            OptimizeModel.displayName("Mystery Task", l10n: russian) == "Mystery Task",
+            "an unknown name keeps the CLI's text")
     }
 
     private static func require<T>(_ value: T?,

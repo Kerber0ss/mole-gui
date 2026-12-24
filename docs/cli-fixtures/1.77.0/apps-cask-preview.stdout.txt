@@ -5,8 +5,11 @@
 
 
 Files to be removed:
-◎ Example Cask [Brew] · 153.6MB
+◎ Example Cask [Brew] · 154.1MB
   ✓ /Applications/Example Cask.app · 153.6MB
+
+Personal data to remove:
+  ✓ /var/folders/08/s979fjw972n3q9qhdbv35rtm0000gn/C/org.example.example-cask · 467KB
 
 
 Dry run complete; the list above is the plan and no apps were removed.

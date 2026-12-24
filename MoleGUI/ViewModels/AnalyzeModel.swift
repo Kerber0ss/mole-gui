@@ -21,6 +21,26 @@ enum AnalyzePhase: Equatable {
     case failed
 }
 
+/// The scan bound of the directory being scanned. A standard location keeps
+/// the short bound — a home or a Finder library scans fast — while a
+/// user-chosen path (a whole volume, a deep home) gets the long one, because
+/// a single-level scan of it can legitimately run for minutes. The seconds
+/// mirror the core's bounds: `SCAN_TIMEOUT_SECS` is the default and the
+/// chosen-path bound; the core's `scan` carries the choice per call.
+enum AnalyzeScanProfile: Equatable {
+    case standard
+    case chosen
+
+    var timeoutSeconds: UInt32 {
+        switch self {
+        case .standard:
+            return 180
+        case .chosen:
+            return 600
+        }
+    }
+}
+
 /// A pending trash confirmation, bound to the scan that produced the entry.
 /// The model re-validates it before anything is moved, so a stale or forged
 /// token cannot trash the wrong object.
@@ -70,6 +90,12 @@ final class AnalyzeModel: ObservableObject {
     @Published private(set) var scanningPath: String?
     /// The path of the most recent load attempt, for the retry button.
     @Published private(set) var lastAttemptedPath: String?
+    /// The scan bound of the directory currently shown, and of the next
+    /// rescan: a drill-down inherits it, a fresh location choice replaces it.
+    @Published private(set) var scanProfile: AnalyzeScanProfile = .standard
+    /// The moment the running scan started, for the elapsed readout next to
+    /// the progress indicator; `nil` when nothing is scanning.
+    @Published private(set) var scanStartedAt: Date?
     /// The pending trash confirmation, cleared whenever the directory changes.
     @Published private(set) var pendingTrash: AnalyzeTrashRequest?
     /// The outcome of the last trash operation, separate from the scan state.
@@ -107,14 +133,28 @@ final class AnalyzeModel: ObservableObject {
     // MARK: Scanning
 
     /// Scan one directory level. Cancels any running scan first; a result that
-    /// arrives after a newer load is discarded.
+    /// arrives after a newer load is discarded. The scan keeps the bound of
+    /// the directory being scanned (`nil` profile).
     func load(path: String) {
-        load(path: path, executableOverride: executableOverride)
+        load(path: path, profile: nil, executableOverride: executableOverride)
     }
 
     /// Scan one directory level. `executableOverride` is a test seam; the
     /// production call leaves it `nil` and `MoleCLI` is detected.
     func load(path: String, executableOverride: String?) {
+        load(path: path, profile: nil, executableOverride: executableOverride)
+    }
+
+    /// Scan one directory level under a chosen bound: a fresh location
+    /// passes the profile its entry point deserves (a chosen path the long
+    /// one); `nil` keeps the bound of the directory being scanned.
+    func load(path: String, profile: AnalyzeScanProfile?) {
+        load(path: path, profile: profile, executableOverride: executableOverride)
+    }
+
+    /// Scan one directory level. `executableOverride` is a test seam; the
+    /// production call leaves it `nil` and `MoleCLI` is detected.
+    func load(path: String, profile: AnalyzeScanProfile?, executableOverride: String?) {
         if let executableOverride {
             self.executableOverride = executableOverride
         }
@@ -124,10 +164,14 @@ final class AnalyzeModel: ObservableObject {
         let scanner = AnalyzeScanner()
         scannerBox.set(scanner)
         lastAttemptedPath = path
+        if let profile {
+            scanProfile = profile
+        }
 
         guard let executable = executableOverride ?? MoleCLI.detectExecutable() else {
             task = nil
             scanningPath = nil
+            scanStartedAt = nil
             failure = .unavailable
             phase = .failed
             return
@@ -140,10 +184,15 @@ final class AnalyzeModel: ObservableObject {
         failure = nil
         phase = .loading
         scanningPath = path
+        scanStartedAt = Date()
+        // The bound is read here, not inside the task: the scan runs under
+        // the profile this load chose (or inherited).
+        let timeoutSeconds = scanProfile.timeoutSeconds
 
         task = Task { [weak self] in
             do {
-                let result = try await scanner.scan(executable: executable, path: path)
+                let result = try await scanner.scan(executable: executable, path: path,
+                                                    timeoutSecs: timeoutSeconds)
                 try Task.checkCancellation()
                 self?.adopt(generation: generation, result: result)
             } catch is CancellationError {
@@ -178,6 +227,7 @@ final class AnalyzeModel: ObservableObject {
         scannerBox.current?.cancel()
         task?.cancel()
         scanningPath = nil
+        scanStartedAt = nil
         failure = nil
         phase = directory != nil ? .loaded : .idle
     }
@@ -190,6 +240,7 @@ final class AnalyzeModel: ObservableObject {
         directory = nil
         pathComponents = []
         scanningPath = nil
+        scanStartedAt = nil
         failure = nil
         lastAttemptedPath = nil
         pendingTrash = nil
@@ -536,12 +587,14 @@ final class AnalyzeModel: ObservableObject {
         selectedPath = nil
         failure = nil
         scanningPath = nil
+        scanStartedAt = nil
         phase = .loaded
     }
 
     func finishCancelled(generation: Int) {
         guard generation == self.generation else { return }
         scanningPath = nil
+        scanStartedAt = nil
         failure = nil
         phase = directory != nil ? .loaded : .idle
     }
@@ -550,6 +603,7 @@ final class AnalyzeModel: ObservableObject {
         guard generation == self.generation else { return }
         self.failure = failure
         scanningPath = nil
+        scanStartedAt = nil
         // A failed rescan leaves the previous selection unverifiable.
         selectedPath = nil
         phase = .failed

@@ -47,7 +47,6 @@ swift_sources=(
     MoleGUI/Services/Settings.swift
     MoleGUI/Services/MoleCLI.swift
     MoleGUI/Services/StatusMonitor.swift
-    MoleGUI/Services/QuickScan.swift
     MoleGUI/Services/LoginItem.swift
     MoleGUI/Services/HistoryModel.swift
     MoleGUI/Services/AppModel.swift
@@ -136,20 +135,6 @@ if [[ "${1:-}" == "--check" ]]; then
     else
         "$build_dir/status-check" MoleGUI/Resources
     fi
-
-    # The quick scan check drives the menu-bar scan model against stubbed CLI
-    # scripts: the preview publication (with the argv marker), cancellation
-    # reaping the child, the verbatim garbage frame, the failing run's stderr
-    # detail and the launch outcomes. The menu-bar view is not compiled — the
-    # model only. No real CLI, live or otherwise.
-    xcrun swiftc -target "$swift_target" -sdk "$sdk" -parse-as-library \
-        -import-objc-header "$bindings/mole_coreFFI.h" \
-        -module-name QuickScanCheck \
-        tests/QuickScanCheck.swift MoleGUI/Services/QuickScan.swift \
-        MoleGUI/Services/MoleCLI.swift \
-        "$bindings/mole_core.swift" "$library" \
-        -o "$build_dir/quickscan-check"
-    "$build_dir/quickscan-check"
 
     # The analyze check covers the treemap layout geometry, the analyze model
     # against stubbed CLI scripts (success, error, cancellation, stale results,

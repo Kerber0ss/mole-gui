@@ -14,7 +14,6 @@ final class AppModel: ObservableObject {
     let settings = AppSettings()
     let monitor = StatusMonitorModel()
     let probe = MoleProbeModel()
-    let quickScan = QuickScanModel()
     let loginItem = LoginItemModel()
     let analyze = AnalyzeModel()
     /// The local report history; shared with Clean and Apps so their records
@@ -23,6 +22,20 @@ final class AppModel: ObservableObject {
     let clean: CleanModel
     let apps: AppsModel
     let optimize: OptimizeModel
+
+    /// The drill-down stack paths of the sections whose lists push nested
+    /// panes (HIG: a pushed list stays in the same window). Additive UI state
+    /// for the round-2 polish: owned here so a push survives model ticks and
+    /// section switches.
+    let cleanDrill = DrillNavigation()
+    let appsDrill = DrillNavigation()
+    let optimizeDrill = DrillNavigation()
+    let historyDrill = DrillNavigation()
+    /// The hovered row of a drill list (the highlight follows the pointer).
+    /// Not forwarded into `objectWillChange`: a hover move used to rebuild
+    /// every observing pane mid-scroll (round 3), so the holder is injected
+    /// as its own environment object and only the drill rows observe it.
+    let drillHover = DrillHoverState()
 
     /// The selected sidebar section. The menu bar sets this before opening the
     /// main window on a section.
@@ -40,7 +53,6 @@ final class AppModel: ObservableObject {
         optimize = OptimizeModel(history: history)
         forward(settings.objectWillChange)
         forward(monitor.objectWillChange)
-        forward(quickScan.objectWillChange)
         forward(probe.objectWillChange)
         forward(loginItem.objectWillChange)
         forward(analyze.objectWillChange)
@@ -48,6 +60,10 @@ final class AppModel: ObservableObject {
         forward(clean.objectWillChange)
         forward(apps.objectWillChange)
         forward(optimize.objectWillChange)
+        forward(cleanDrill.objectWillChange)
+        forward(appsDrill.objectWillChange)
+        forward(optimizeDrill.objectWillChange)
+        forward(historyDrill.objectWillChange)
     }
 
     /// Called once when the first scene appears. Idempotent.
@@ -77,6 +93,7 @@ final class AppModel: ObservableObject {
                 }
             }
             .store(in: &cancellables)
+
     }
 
     /// Apply Dock visibility. Off switches to accessory policy so the menu-bar

@@ -891,7 +891,8 @@ final class AppsModel: ObservableObject {
             return OperationItem(id: path,
                                  label: CleanModel.displayName(of: path),
                                  detail: path,
-                                 size: item.sizeLabel.isEmpty ? nil : item.sizeLabel)
+                                 size: localizedByteLabel(item.sizeBytes,
+                                                          fallback: item.sizeLabel))
         }
         let heading = data.appName.isEmpty ? entry.name : data.appName
         return OperationPreview(heading: heading, summary: nil, items: items)

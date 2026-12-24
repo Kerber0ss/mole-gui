@@ -3,6 +3,7 @@
 "sidebar.history" = "History";
 
 /* Settings */
+"settings.interface" = "Interface";
 "settings.language" = "Language";
 "settings.language.system" = "System";
 "settings.appearance" = "Appearance";
@@ -25,12 +26,14 @@
 /* Sections and history */
 "section.notConnected" = "This section is not connected yet.";
 "history.empty" = "No operations recorded yet.";
+"history.emptyTitle" = "No history";
 
 /* Shared operation workflow */
 "operation.preview" = "Preview";
 "operation.loading" = "Loading preview…";
 "operation.apply" = "Apply…";
 "operation.cancel" = "Cancel";
+"operation.close" = "Close";
 "operation.confirm.message" = "Apply the previewed items? Cancelling leaves everything unchanged.";
 "operation.confirm.apply" = "Apply";
 "operation.confirm.cancel" = "Cancel";
@@ -39,6 +42,7 @@
 "operation.done" = "Done";
 "operation.reload" = "Reload preview";
 "operation.tryAgain" = "Try again";
+"operation.retryPreview" = "Retry preview";
 "operation.emptyPreview" = "The preview listed no items.";
 "operation.progress" = "%1$d of %2$d";
 "operation.progress.label" = "Apply progress";
@@ -49,12 +53,14 @@
 
 /* Status section */
 "status.idle" = "Monitoring has not started.";
+"status.emptyTitle" = "No status data";
 "status.connecting" = "Connecting to the Mole stream…";
 "status.live" = "Streaming";
 "status.reconnecting" = "Stream ended; reconnecting…";
 "status.failed" = "The status stream failed.";
 "status.stopped" = "Monitoring stopped.";
 "status.waiting" = "Waiting for the first sample…";
+"status.refresh" = "Refresh";
 
 /* Metrics */
 "metric.cpu" = "CPU";
@@ -91,23 +97,15 @@
 
 /* Menu bar */
 "menu.openGUI" = "Open Mole GUI";
-"menu.diskMap" = "Disk Map (Analyze)";
+
+"menu.settings" = "Settings…";
+"menu.actions" = "Actions";
 "menu.quit" = "Quit Mole GUI";
 "menu.launchAtLogin" = "Launch at login";
+"menu.launchAtLoginError" = "Could not change launch at login: %@.";
+"menu.launchAtLoginUnavailable" = "The login item service is unavailable.";
 "menu.launchAtLoginNote" = "macOS may require Mole GUI to be moved to the Applications folder before it can launch at login.";
-"menu.quickScan" = "Quick scan";
-"menu.quickScanRunning" = "Scanning…";
-"menu.quickScanAgain" = "Scan again";
-"menu.quickScanClose" = "Close";
-"menu.quickScanHint" = "Runs mo clean --dry-run and shows the captured preview.";
-"menu.quickScanNote" = "Dry run only: nothing is deleted. It may refresh Mole's clean-list export as a side effect.";
 
-/* Quick scan failures */
-"quickscan.unavailable" = "Mole CLI was not found.";
-"quickscan.timedOut" = "The quick scan timed out.";
-"quickscan.failed" = "The quick scan failed: %@";
-"quickscan.launch" = "Could not launch Mole: %@";
-"quickscan.generic" = "The quick scan did not complete.";
 
 /* Monitoring and system settings */
 "settings.monitoring" = "Monitoring";
@@ -120,14 +118,11 @@
 
 /* Analyze section */
 "analyze.start" = "Choose a location to analyze.";
-"analyze.place.home" = "Home";
-"analyze.place.desktop" = "Desktop";
-"analyze.place.documents" = "Documents";
-"analyze.place.downloads" = "Downloads";
-"analyze.place.applications" = "Applications";
-"analyze.volumes" = "External volumes";
+"analyze.emptyTitle" = "No analysis data";
+"analyze.browse" = "Browse…";
 "analyze.root" = "Root";
 "analyze.scanning" = "Scanning %@…";
+"analyze.elapsed" = "Elapsed %@";
 "analyze.rescan" = "Rescan";
 "analyze.total" = "Total %@";
 "analyze.overview" = "Overview of this Mac";
@@ -144,6 +139,9 @@
 "analyze.trashConfirm" = "Move “%@” to the Trash? You can put it back from the Trash.";
 "analyze.anotherLocation" = "Choose another location";
 "analyze.error" = "The analyze scan did not complete.";
+"analyze.error.hint" = "The scan changed nothing. Retry it, or choose another location.";
+"analyze.error.unavailableHint" = "Install Mole or fix its PATH, then try the scan again.";
+"analyze.error.timedOutHint" = "A very large directory can take a long time. Retry the scan, or choose a smaller location.";
 "analyze.error.unavailable" = "Mole CLI was not found.";
 "analyze.error.timedOut" = "The scan timed out.";
 "analyze.error.failed" = "Mole could not scan this path: %@";
@@ -164,13 +162,16 @@
 "clean.idle" = "Run the preview to see what Mole would clean.";
 "clean.rescan" = "Rescan";
 "clean.cancelled" = "The clean scan was cancelled.";
-"clean.previewAgain" = "Preview again";
+"clean.previewAgain" = "Preview";
 "clean.previewSummary" = "%1$@ potential · %2$d items";
 "clean.staleList" = "The target list is stale — Mole did not refresh it during this run. Run the preview again to see the grouped items.";
 "clean.empty" = "Mole found nothing to clean.";
+"clean.emptyTitle" = "No cleanup data";
 "clean.scopeAdmin" = "Scope: admin — the system caches are included in this preview.";
 "clean.scopeUser" = "Scope: user-level — the system caches need sudo and stay out of this preview.";
-"clean.systemPreviewButton" = "Include system caches…";
+"clean.scopeValue" = "user-level";
+"clean.scopeValueAdmin" = "user + system";
+"clean.scopeOptionAdmin" = "Include system caches (sudo)";
 "clean.systemPreviewNote" = "Runs the preview in a privileged Mole session: macOS shows its own Touch ID / password dialog, and the GUI types nothing.";
 "clean.protect" = "Protect";
 "clean.unprotect" = "Remove from exclusions";
@@ -179,6 +180,7 @@
 "clean.exclusionsPlaceholder" = "Path or pattern to protect";
 "clean.exclusionsBrowse" = "Browse…";
 "clean.exclusionsAdd" = "Add";
+"clean.exclusionsAddOpen" = "Add…";
 "clean.exclusionsInvalid" = "The pattern was rejected: %@";
 "clean.exclusionsDuplicate" = "This pattern is already in the whitelist.";
 "clean.builtinPattern" = "Built-in";
@@ -186,6 +188,7 @@
 "clean.statusProtected" = "In whitelist";
 "clean.statusExcluded" = "Excluded from this run";
 "clean.excludedSummary" = "Excluded: %1$@ · %2$d items";
+"clean.categorySelection" = "%d in selection";
 "clean.excludedNoRescan" = "No rescan needed — the selection travels with the apply.";
 "clean.confirmExcluded" = "The unticked items are excluded from this run only: the apply protects them through a temporary whitelist block that is removed afterwards.";
 "clean.cliOutput" = "CLI output";
@@ -204,11 +207,11 @@
 "clean.error.generic" = "The clean scan did not complete.";
 
 /* Apps section */
-"apps.heading" = "Apps";
 "apps.idle" = "Run the refresh to list the installed applications.";
 "apps.refresh" = "Refresh";
 "apps.scanning" = "Listing applications…";
 "apps.empty" = "Mole found no installed applications.";
+"apps.emptyTitle" = "No app data";
 "apps.search" = "Search";
 "apps.sort" = "Sort by";
 "apps.sort.name" = "Name";
@@ -219,10 +222,15 @@
 "apps.detail.path" = "Path";
 "apps.detail.bundleId" = "Bundle ID";
 "apps.detail.source" = "Source";
-"apps.detail.size" = "Size";
+"apps.detail.sizeApp" = "App size";
+"apps.totalToRemove" = "Total to remove";
 "apps.previewOnly" = "Homebrew Cask: preview only. Mole GUI moves nothing for Casks — remove it with Homebrew.";
 "apps.confirmNote" = "Confirmed objects move to the Trash; space frees up after the Trash is emptied, and emptying the Trash is irreversible. Protected locations and the Trash are not applied, and a running app is not moved.";
+"apps.confirm.action" = "Delete and clean up “%@”…";
+"apps.confirm.composition" = "What gets removed: “%@” and its leftover files — %@ in total — all of it to the Trash.";
 "apps.cliOutput" = "CLI output";
+"apps.cliOutputShow" = "Show CLI output";
+"apps.cliOutputHide" = "Hide CLI output";
 "apps.cancelled" = "The apps scan was cancelled.";
 "apps.error.unavailable" = "Mole CLI was not found.";
 "apps.error.timedOut" = "The apps scan timed out.";
@@ -245,8 +253,9 @@
 "optimize.idle" = "Run the preview to see what Mole would optimize.";
 "optimize.rescan" = "Rescan";
 "optimize.cancelled" = "The optimize scan was cancelled.";
-"optimize.previewAgain" = "Preview again";
+"optimize.previewAgain" = "Preview";
 "optimize.empty" = "Mole found nothing to optimize.";
+"optimize.emptyTitle" = "No optimization data";
 "optimize.diagnostics" = "System health and diagnosis";
 "optimize.summary" = "CLI summary";
 "optimize.cliOutput" = "CLI output";
@@ -265,6 +274,32 @@
 "optimize.skip.needsAttention" = "needs attention: %@";
 "optimize.skip.unavailable" = "unavailable: %@";
 "optimize.skip.planned" = "not executed: %@";
+"optimize.reportLines" = "Task report lines";
+"optimize.kind.planned" = "planned";
+"optimize.kind.success" = "done";
+"optimize.kind.attention" = "attention";
+"optimize.kind.unavailable" = "unavailable";
+"optimize.kind.failed" = "failed";
+"optimize.kind.info" = "info";
+"optimize.task.finderCacheRefresh" = "Finder Cache Refresh";
+"optimize.task.appStateCleanup" = "App State Cleanup";
+"optimize.task.brokenConfigRepair" = "Broken Config Repair";
+"optimize.task.networkCacheRefresh" = "Network Cache Refresh";
+"optimize.task.databaseOptimization" = "Database Optimization";
+"optimize.task.preventDSStore" = "Prevent Finder .DS_Store";
+"optimize.task.legacyOverrides" = "Legacy Overrides";
+"optimize.task.networkStackRefresh" = "Network Stack Refresh";
+"optimize.task.permissionRepair" = "Permission Repair";
+"optimize.task.spotlightOptimization" = "Spotlight Optimization";
+"optimize.task.spotlightOrphanRules" = "Spotlight Orphan Rules";
+"optimize.task.periodicMaintenance" = "Periodic Maintenance";
+"optimize.task.sharedFileLists" = "Shared File Lists";
+"optimize.task.diskHealth" = "Disk Health";
+"optimize.task.loginItems" = "Login Items";
+"optimize.task.quarantineDatabaseCleanup" = "Quarantine Database Cleanup";
+"optimize.task.launchAgentsCleanup" = "Launch Agents Cleanup";
+"optimize.task.notifications" = "Notifications";
+"optimize.task.usageData" = "Usage Data";
 
 /* History section */
 "history.local" = "Local reports";

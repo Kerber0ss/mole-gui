@@ -10,6 +10,9 @@ struct RootView: View {
         NavigationSplitView {
             sidebar
         } detail: {
+            // Each pane owns the window title (HIG §1: one title above the
+            // whole split view); pushed panes override it with the nested
+            // list's name, the way Settings follows its tab (§5).
             detail
         }
         .environment(\.l10n, model.l10n)
@@ -31,8 +34,10 @@ struct RootView: View {
                 sidebarRow(item)
             }
         }
+        // The system sidebar style: macOS 27 extends it to the window edge and
+        // gives the selection semibold — no custom background or padding here.
         .listStyle(.sidebar)
-        .navigationSplitViewColumnWidth(min: 180, ideal: 210)
+        .navigationSplitViewColumnWidth(min: 180, ideal: 210, max: 300)
     }
 
     private func sidebarRow(_ item: SidebarItem) -> some View {

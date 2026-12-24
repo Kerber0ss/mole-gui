@@ -1,4 +1,5 @@
 import AppKit
+import ApplicationServices
 import SwiftUI
 
 /// The menu-bar icon. Shows a compact live CPU figure once the monitor streams,
@@ -10,6 +11,10 @@ struct MenuBarLabel: View {
     var body: some View {
         HStack(spacing: 3) {
             Image(systemName: "sparkles")
+                // A MenuBarExtra's title does not reliably become the status
+                // item's accessibility name; set it explicitly
+                // (hig42-design accessibility.md §8).
+                .accessibilityLabel(model.l10n.string("menu.openGUI"))
             if let cpu = model.monitor.latest?.cpu.usagePercent {
                 Text(String(format: "%.0f%%", cpu))
                     .font(.caption.monospacedDigit())
@@ -19,30 +24,53 @@ struct MenuBarLabel: View {
     }
 }
 
-/// The menu-bar panel: live metrics, a preview-only quick clean scan, navigation
-/// into the main window, and Dock / login / quit controls. Works with the main
-/// window closed because `MenuBarExtra` is a scene that outlives the window.
+/// The menu-bar panel: live metrics and navigation into the main window, plus
+/// quit. The quick scan, the disk map and the Dock / login toggles live in the
+/// Settings pane (round-7 R7-3: everything the panel carried that Settings
+/// already covers is gone from it). Works with the main window closed because
+/// `MenuBarExtra` is a scene that outlives the window.
 struct MenuBarView: View {
     @EnvironmentObject private var model: AppModel
     @Environment(\.openWindow) private var openWindow
     @Environment(\.l10n) private var l10n
 
+    /// The hover highlight of a menu-style action row (the Tailscale /
+    /// CodexBar pattern: menu rows highlight under the pointer, never a
+    /// stack of bordered buttons). `@StateObject`: the holder survives the
+    /// monitor ticks that re-render the open panel, so the highlight does not
+    /// drop while the pointer stays on the row (round-6 review M1).
+    @StateObject private var menuHover = MenuRowHoverState()
+
     var body: some View {
+        // The panel reads like a menu (hig42-design macos-components.md §3:
+        // the window style only for information-dense monitoring panels,
+        // which this is): header and status, key-value metrics without
+        // cards, the menu-style navigation actions, and the quit row last
+        // after a divider (§7: ⌘Q Quit).
         VStack(alignment: .leading, spacing: 10) {
             header
             Divider()
             metricsList
             Divider()
-            quickScanSection
+            actionMenu
             Divider()
-            actionButtons
-            Divider()
-            loginSection
+            menuRow("quit", l10n.string("menu.quit"), symbol: "power") {
+                NSApp.terminate(nil)
+            }
+            .keyboardShortcut("q")
+            // Breathing room under the last row (round-7 R7-2): the panel's
+            // own 12pt padding plus this — the quit row never sits on the
+            // panel's edge.
+            .padding(.bottom, 4)
         }
         .padding(12)
         .frame(width: 320)
+        // The panel's popover window carries the appearance setting itself:
+        // a per-view preferredColorScheme does not reach a MenuBarExtra's
+        // window, and NSApp.appearance would leak into the status-item label
+        // (which must stay on the system appearance).
+        .background(WindowAppearanceSync(appearance: model.settings.appearance))
         .task { model.begin() }
-        .onAppear { model.loginItem.refresh() }
     }
 
     // MARK: Header
@@ -52,25 +80,48 @@ struct MenuBarView: View {
             Text("Mole GUI")
                 .font(.headline)
             Spacer()
-            connectionDot
+            connectionState
         }
     }
 
+    /// The connection state: a distinct shape plus its text — never colour
+    /// alone (hig42-design charts-live-data.md §4, accessibility.md §8).
     @ViewBuilder
-    private var connectionDot: some View {
-        switch model.monitor.connection {
-        case .streaming:
-            Circle().fill(.green).frame(width: 8, height: 8)
-                .accessibilityLabel(l10n.string("status.live"))
-        case .connecting:
-            ProgressView().controlSize(.small)
-        case .reconnecting, .failed:
-            Image(systemName: "exclamationmark.triangle")
-                .foregroundStyle(.orange)
-        case .stopped, .idle:
-            Image(systemName: "minus.circle")
-                .foregroundStyle(.secondary)
+    private var connectionState: some View {
+        HStack(spacing: 4) {
+            switch model.monitor.connection {
+            case .streaming:
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(Color.statusSuccess)
+                Text(l10n.string("status.live"))
+            case .connecting:
+                ProgressView().controlSize(.small)
+                Text(l10n.string("status.connecting"))
+            case .reconnecting:
+                Image(systemName: "arrow.triangle.2.circlepath")
+                    .foregroundStyle(.secondary)
+                Text(l10n.string("status.reconnecting"))
+            case .failed:
+                Image(systemName: "exclamationmark.triangle")
+                    .foregroundStyle(Color.warningText)
+                Text(l10n.string("status.failed"))
+            case .stopped:
+                Image(systemName: "stop.circle")
+                    .foregroundStyle(.secondary)
+                Text(l10n.string("status.stopped"))
+            case .idle:
+                Image(systemName: "minus.circle")
+                    .foregroundStyle(.secondary)
+                Text(model.monitor.executablePath == nil
+                     ? l10n.string("probe.unavailable")
+                     : l10n.string("status.idle"))
+            }
         }
+        .font(.caption2)
+        // The connection state is the critical word of this panel: primary,
+        // never secondary (hig42-design R2 review finding).
+        .foregroundStyle(.primary)
+        .accessibilityElement(children: .combine)
     }
 
     // MARK: Metrics
@@ -92,8 +143,12 @@ struct MenuBarView: View {
                               bytes(s.memory.swapUsedBytes) + " / " + bytes(s.memory.swapTotalBytes))
                 }
                 if model.settings.visibleMetrics.contains(.disk), let disk = s.disks.first {
-                    metricRow("internaldrive", disk.mount,
-                              String(format: "%.0f%%", disk.usedPercent))
+                    // The title names the metric and the mount path is meta —
+                    // the StatusView disk card's pattern (R3/R5): «/» as a
+                    // title tells the user nothing about what is measured.
+                    metricRow("internaldrive", l10n.string("metric.disk"),
+                              String(format: "%.0f%%", disk.usedPercent)
+                                  + " · " + disk.mount)
                 }
                 if model.settings.visibleMetrics.contains(.network) {
                     metricRow("network", l10n.string("metric.network"),
@@ -138,124 +193,79 @@ struct MenuBarView: View {
         return parts.isEmpty ? "—" : parts.joined(separator: " ")
     }
 
-    // MARK: Quick scan
-
-    @ViewBuilder
-    private var quickScanSection: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            switch (model.quickScan.isRunning, model.quickScan.result, model.quickScan.failure) {
-            case (true, _, _):
-                HStack(spacing: 6) {
-                    ProgressView().controlSize(.small)
-                    Text(l10n.string("menu.quickScanRunning"))
-                        .font(.caption)
-                    Spacer()
-                    Button(l10n.string("operation.cancel")) {
-                        model.quickScan.cancel()
-                    }
-                    .controlSize(.small)
-                }
-            case (false, let result?, _):
-                Text(l10n.string("menu.quickScan"))
-                    .font(.caption.weight(.semibold))
-                ScrollView {
-                    Text(result.text.isEmpty ? l10n.string("operation.emptyPreview") : result.text)
-                        .font(.caption.monospaced())
-                        .textSelection(.enabled)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .frame(height: 120)
-                .background(.quaternary.opacity(0.4), in: RoundedRectangle(cornerRadius: 6))
-                Text(l10n.string("menu.quickScanNote"))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                HStack {
-                    Button(l10n.string("menu.quickScanAgain")) { model.quickScan.run() }
-                        .controlSize(.small)
-                    Spacer()
-                    Button(l10n.string("menu.quickScanClose")) { model.quickScan.reset() }
-                        .controlSize(.small)
-                }
-            case (false, nil, let failure?):
-                Label(failureText(failure), systemImage: "exclamationmark.triangle")
-                    .font(.caption)
-                    .foregroundStyle(.orange)
-                Button(l10n.string("menu.quickScan")) { model.quickScan.run() }
-                    .controlSize(.small)
-            default:
-                Button(l10n.string("menu.quickScan")) {
-                    model.quickScan.run()
-                }
-                .controlSize(.small)
-                Text(l10n.string("menu.quickScanHint"))
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
-
-    private func failureText(_ failure: QuickScanFailure) -> String {
-        switch failure {
-        case .unavailable: return l10n.string("quickscan.unavailable")
-        case .timedOut: return l10n.string("quickscan.timedOut")
-        case .failed(let detail):
-            return detail.isEmpty ? l10n.string("quickscan.failed")
-                : l10n.string("quickscan.failed", [detail])
-        case .launch(let detail): return l10n.string("quickscan.launch", [detail])
-        case .generic: return l10n.string("quickscan.generic")
-        }
-    }
-
     // MARK: Actions
 
-    private var actionButtons: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button(l10n.string("menu.openGUI")) { openSection(.status) }
-            Button(l10n.string("menu.diskMap")) { openSection(.analyze) }
-            Button(l10n.string("sidebar.settings")) { openSection(.settings) }
-            Toggle(isOn: Binding(get: { model.settings.showInDock },
-                                 set: { model.settings.showInDock = $0 })) {
-                Text(l10n.string("settings.showInDock"))
+    /// The navigation actions as menu rows: a full-width row that carries a
+    /// leading symbol, highlights under the pointer and keeps the 28pt hit
+    /// minimum (hig42-design macos-components.md §2 — menu items, and
+    /// typography-layout §5.1 — the 28pt default hit area). Within the group
+    /// every item carries an icon, the rule of §2.
+    private var actionMenu: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            menuRow("open", l10n.string("menu.openGUI"), symbol: "macwindow") {
+                openSection(.status)
+                // The action closes the panel: the window it just opened
+                // takes the screen (round-7 R7-3).
+                MenuBarPanelWindowHolder.shared.close(
+                    itemTitle: l10n.string("menu.openGUI"))
             }
-            .toggleStyle(.checkbox)
-            Button(l10n.string("menu.quit")) { NSApp.terminate(nil) }
-                .keyboardShortcut("q")
+            menuRow("settings", l10n.string("sidebar.settings"), symbol: "gearshape") {
+                openSection(.settings)
+                MenuBarPanelWindowHolder.shared.close(
+                    itemTitle: l10n.string("menu.openGUI"))
+            }
         }
-        .controlSize(.small)
-        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private func menuRow(_ id: String, _ title: String, symbol: String,
+                         action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            HStack(spacing: 8) {
+                Image(systemName: symbol)
+                    .frame(width: 16, alignment: .center)
+                    .accessibilityHidden(true)
+                Text(title)
+                Spacer(minLength: 8)
+            }
+            .padding(.horizontal, 8)
+            // 8pt vertical padding: the row reads ≥32pt tall, inside the
+            // 28–32pt band of a menu-style action row (round-7 R7-2).
+            .padding(.vertical, 8)
+            .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+            .contentShape(Rectangle())
+            .background(menuHover.id == id
+                        ? Color.primary.opacity(0.08)
+                        : Color.clear,
+                        in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { inside in
+            menuHover.id = inside ? id : (menuHover.id == id ? nil : menuHover.id)
+        }
     }
 
     private func openSection(_ item: SidebarItem) {
         model.selection = item
         openWindow(id: "main")
         NSApp.activate()
-    }
-
-    // MARK: Login item
-
-    private var loginSection: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Toggle(isOn: Binding(get: { model.loginItem.isEnabled },
-                                 set: { model.loginItem.setEnabled($0) })) {
-                Text(l10n.string("menu.launchAtLogin"))
+        // The window-style panel hides itself once it resigns key, so the
+        // window just opened has to take the key — otherwise the panel
+        // hangs over it (round-7 R7-3). The window appears asynchronously,
+        // hence the two beats.
+        for delay in [0.2, 0.6] {
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                NSApp.windows.first {
+                    $0.isVisible && $0.canBecomeKey
+                        && $0.frame.width > 400
+                }?.makeKey()
             }
-            .toggleStyle(.checkbox)
-            .controlSize(.small)
-            if let loginError = model.loginItem.errorMessage {
-                Text(loginError)
-                    .font(.caption2)
-                    .foregroundStyle(.orange)
-            }
-            Text(l10n.string("menu.launchAtLoginNote"))
-                .font(.caption2)
-                .foregroundStyle(.secondary)
         }
     }
 
     // MARK: Formatting
 
     private func bytes(_ value: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: value, countStyle: .file)
+        localizedByteCount(value)
     }
 
     private func totalRx(_ s: StatusSnapshot) -> Double {
@@ -264,5 +274,145 @@ struct MenuBarView: View {
 
     private func totalTx(_ s: StatusSnapshot) -> Double {
         s.network.reduce(0) { $0 + $1.txRateMbs }
+    }
+}
+
+/// The hover highlight of a menu-style action row (view state lives in an
+/// observable holder: the build resolves no `@State` macro).
+private final class MenuRowHoverState: ObservableObject {
+    @Published var id: String?
+}
+
+/// The menu-bar panel's dismiss handle: the label's recorder captures the
+/// status item's button, and an action row clicks it. The system toggle is
+/// the only dismiss that closes the panel while keeping the MenuBarExtra
+/// scene's own presented state in sync — hiding the window directly leaves
+/// the scene believing the panel is open, so the next status-item click is
+/// consumed as a toggle-off (round-7 R7-3).
+private final class MenuBarPanelWindowHolder {
+    static let shared = MenuBarPanelWindowHolder()
+
+    /// Close the panel the way the system does: click the status item. Its
+    /// toggle closes the open panel and keeps the MenuBarExtra scene's
+    /// presented state in sync — hiding the window directly leaves the
+    /// scene believing the panel is open, so the next status-item click is
+    /// consumed as a toggle-off (round-7 R7-3).
+    func close(itemTitle: String) {
+        if clickStatusItem(titled: itemTitle) {
+            Self.note("close: clicked the status item")
+            return
+        }
+        // Safety net when the item cannot be found: hide the panel window
+        // directly, accepting the scene-state desync.
+        Self.note("close: status item not found; hiding the window")
+        NSApp.windows.first {
+            $0.isVisible && abs($0.frame.width - 320) < 20
+        }?.orderOut(nil)
+    }
+
+    private func clickStatusItem(titled: String) -> Bool {
+        let system = AXUIElementCreateApplication(
+            ProcessInfo.processInfo.processIdentifier)
+        guard let item = findMenuBarItem(system, titled: titled),
+              let frame = frame(of: item) else { return false }
+        let point = CGPoint(x: frame.midX, y: frame.midY)
+        for type in [CGEventType.mouseMoved, .leftMouseDown, .leftMouseUp] {
+            guard let event = CGEvent(mouseEventSource: nil, mouseType: type,
+                                      mouseCursorPosition: point,
+                                      mouseButton: .left) else { continue }
+            event.post(tap: .cghidEventTap)
+            usleep(120_000)
+        }
+        return true
+    }
+
+    private func findMenuBarItem(_ element: AXUIElement, titled: String,
+                                 depth: Int = 0) -> AXUIElement? {
+        guard depth < 6 else { return nil }
+        var childrenValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element,
+                                            kAXChildrenAttribute as CFString,
+                                            &childrenValue) == .success,
+              let children = childrenValue as? [AXUIElement] else { return nil }
+        for child in children {
+            var roleValue: CFTypeRef?
+            AXUIElementCopyAttributeValue(child, kAXRoleAttribute as CFString,
+                                          &roleValue)
+            if (roleValue as? String) == "AXMenuBarItem" {
+                for attribute in [kAXTitleAttribute, kAXDescriptionAttribute] {
+                    var value: CFTypeRef?
+                    AXUIElementCopyAttributeValue(child, attribute as CFString,
+                                                  &value)
+                    if (value as? String) == titled { return child }
+                }
+            }
+            if let nested = findMenuBarItem(child, titled: titled,
+                                            depth: depth + 1) {
+                return nested
+            }
+        }
+        return nil
+    }
+
+    private func frame(of element: AXUIElement) -> CGRect? {
+        var positionValue: CFTypeRef?
+        var sizeValue: CFTypeRef?
+        guard AXUIElementCopyAttributeValue(element,
+                                            kAXPositionAttribute as CFString,
+                                            &positionValue) == .success,
+              AXUIElementCopyAttributeValue(element,
+                                            kAXSizeAttribute as CFString,
+                                            &sizeValue) == .success else {
+            return nil
+        }
+        let position = positionValue! as! AXValue
+        let size = sizeValue! as! AXValue
+        var point = CGPoint.zero
+        var dimensions = CGSize.zero
+        AXValueGetValue(position, .cgPoint, &point)
+        AXValueGetValue(size, .cgSize, &dimensions)
+        return CGRect(origin: point, size: dimensions)
+    }
+
+    /// First-occurrence stderr trace, gated by `MOLE_PANEL_DEBUG`.
+    static func note(_ message: String) {
+        guard ProcessInfo.processInfo.environment["MOLE_PANEL_DEBUG"] != nil
+        else { return }
+        guard noted.insert(message).0 else { return }
+        FileHandle.standardError.write(Data((message + "\n").utf8))
+    }
+
+    private static var noted: Set<String> = []
+}
+
+/// Applies the app's appearance setting to the panel's own window. A
+/// MenuBarExtra popover ignores a per-view `preferredColorScheme`, and
+/// `NSApp.appearance` would also repaint the status-item label (which belongs
+/// to the system menu bar), so the setting lands on the window alone — the
+/// same source of truth as the main window's `preferredColorScheme`.
+private struct WindowAppearanceSync: NSViewRepresentable {
+    let appearance: AppAppearance
+
+    func makeNSView(context: Context) -> NSView { NSView() }
+
+    func updateNSView(_ nsView: NSView, context: Context) {
+        // The hosting view joins its window only after the update pass, and
+        // the popover's first layout may restyle the window after that: set
+        // the appearance now and once more a beat later so the setting wins
+        // either order.
+        let apply = { nsView.window?.appearance = Self.nsAppearance(appearance) }
+        DispatchQueue.main.async { apply() }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { apply() }
+    }
+
+    static func nsAppearance(_ appearance: AppAppearance) -> NSAppearance? {
+        switch appearance {
+        case .system:
+            return nil
+        case .light:
+            return NSAppearance(named: .aqua)
+        case .dark:
+            return NSAppearance(named: .darkAqua)
+        }
     }
 }

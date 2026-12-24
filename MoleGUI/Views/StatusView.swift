@@ -9,6 +9,27 @@ struct StatusView: View {
     @Environment(\.l10n) private var l10n
 
     var body: some View {
+        // The missing-CLI pane is the centered block (§8): it fills the pane
+        // instead of riding the scroll view, which pins its content to the
+        // top edge.
+        Group {
+            if model.monitor.executablePath == nil {
+                EmptyStatePane(symbolName: "exclamationmark.triangle",
+                               title: l10n.string("status.emptyTitle"),
+                               description: l10n.string("probe.unavailable"),
+                               actionLabel: l10n.string("status.refresh")) {
+                    model.monitor.restart()
+                }
+            } else {
+                scrollHost
+            }
+        }
+        // HIG §1: one title above the whole split view — the pane owns it.
+        .navigationTitle(SidebarItem.status.title(model.l10n))
+        .toolbar { sectionToolbar }
+    }
+
+    private var scrollHost: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 connectionBanner
@@ -16,6 +37,28 @@ struct StatusView: View {
             }
             .padding()
             .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        // macOS 27 scroll edge effect (one edge effect per view).
+        .scrollEdgeEffectStyle(.automatic, for: .top)
+    }
+
+    // MARK: Toolbar
+
+    /// The section action as a toolbar SF Symbol, mirrored by a menu command
+    /// (`MoleCommands`): restarts the Mole stream and resamples immediately.
+    /// `.help` is the icon button's tooltip (§6.1). Round-2 decision
+    /// (coordinator): the system glass chip — see the Clean toolbar comment.
+    /// Without a found CLI the restart could do nothing, so the button is
+    /// dimmed.
+    @ToolbarContentBuilder
+    private var sectionToolbar: some ToolbarContent {
+        ToolbarItem {
+            let refreshLabel = l10n.string("status.refresh")
+            Button(refreshLabel, systemImage: "arrow.clockwise") {
+                model.monitor.restart()
+            }
+            .help(refreshLabel)
+            .disabled(model.monitor.executablePath == nil)
         }
     }
 
@@ -27,7 +70,10 @@ struct StatusView: View {
         HStack(spacing: 8) {
             switch model.monitor.connection {
             case .streaming:
-                Circle().fill(.green).frame(width: 8, height: 8)
+                // Shape + colour + text: the state never relies on colour
+                // alone (hig42-design charts-live-data.md §4.2).
+                Image(systemName: "checkmark.circle.fill")
+                    .foregroundStyle(Color.statusSuccess)
                 Text(l10n.string("status.live"))
             case .connecting:
                 ProgressView().controlSize(.small)
@@ -68,10 +114,7 @@ struct StatusView: View {
 
     @ViewBuilder
     private var content: some View {
-        if model.monitor.executablePath == nil {
-            EmptyStatePane(text: l10n.string("probe.unavailable"),
-                           symbolName: "exclamationmark.triangle")
-        } else if let snapshot = model.monitor.latest {
+        if let snapshot = model.monitor.latest {
             metricCards(snapshot)
             charts
             processesSection(snapshot)
@@ -112,11 +155,15 @@ struct StatusView: View {
                 swapCard(s)
             }
             if visible(.disk), let disk = s.disks.first {
-                MetricCard(title: disk.mount, symbol: "internaldrive",
+                // The card's title is the localized metric name; the mount
+                // point is meta — an external volume must not title the card
+                // with a long path (typography §1.3: meta is secondary).
+                MetricCard(title: l10n.string("metric.disk"), symbol: "internaldrive",
                            value: zeroDecimal(disk.usedPercent) + "%",
                            subtitle: l10n.string("metric.disk.used",
                                                  [bytes(disk.usedBytes), bytes(disk.totalBytes)])
-                    + (disk.isExternal ? " · " + l10n.string("metric.disk.external") : ""))
+                    + (disk.isExternal ? " · " + l10n.string("metric.disk.external") : "")
+                    + " · " + disk.mount)
             }
             if visible(.network) {
                 MetricCard(title: l10n.string("metric.network"), symbol: "network",
@@ -221,16 +268,20 @@ struct StatusView: View {
         if history.count > 1 {
             VStack(alignment: .leading, spacing: 14) {
                 if visible(.cpu) {
-                    chartBlock(title: l10n.string("chart.cpu"), history: history) {
+                    chartBlock(title: l10n.string("chart.cpu"), history: history,
+                               yDomain: 0...100) {
                         $0.snapshot.cpu.usagePercent
                     }
                 }
                 if visible(.memory) || visible(.swap) {
-                    chartBlock(title: l10n.string("chart.memory"), history: history) {
+                    chartBlock(title: l10n.string("chart.memory"), history: history,
+                               yDomain: 0...100) {
                         $0.snapshot.memory.usedPercent
                     }
                 }
                 if visible(.network) {
+                    // MB/s ranges vary widely, so this chart keeps the
+                    // dynamic Y range (charts-live-data.md §2).
                     chartBlock(title: l10n.string("chart.network"), history: history) {
                         totalRx($0.snapshot) + totalTx($0.snapshot)
                     }
@@ -242,16 +293,20 @@ struct StatusView: View {
     private func chartBlock<Value: Plottable>(
         title: String,
         history: [StatusSample],
+        yDomain: ClosedRange<Double>? = nil,
         value: @escaping (StatusSample) -> Value
     ) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title)
-                .font(.subheadline.weight(.semibold))
+                .font(.headline)
             Chart(history) { sample in
                 LineMark(x: .value("Time", sample.date), y: .value(title, value(sample)))
                     .interpolationMethod(.monotone)
             }
             .chartYAxis { AxisMarks(position: .leading) }
+            // Percentages keep a fixed 0–100 range so the axis never jumps
+            // during live updates (hig42-design charts-live-data.md §2).
+            .chartYDomain(yDomain)
             .frame(height: 90)
         }
     }
@@ -263,20 +318,26 @@ struct StatusView: View {
         if visible(.processes) && !s.topProcesses.isEmpty {
             VStack(alignment: .leading, spacing: 6) {
                 Text(l10n.string("processes.title"))
-                    .font(.subheadline.weight(.semibold))
-                ForEach(s.topProcesses, id: \.pid) { process in
-                    HStack {
-                        Text(process.name)
-                            .lineLimit(1)
-                        Spacer()
-                        Text(String(format: "%.0f%%", process.cpuPercent))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 52, alignment: .trailing)
-                        Text(bytes(process.memoryBytes))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 72, alignment: .trailing)
+                    .font(.headline)
+                // Lazy: the process list can be long; only visible rows build.
+                LazyVStack(alignment: .leading, spacing: 6) {
+                    ForEach(s.topProcesses, id: \.pid) { process in
+                        HStack {
+                            Text(process.name)
+                                .lineLimit(1)
+                            Spacer()
+                            Text(String(format: "%.0f%%", process.cpuPercent))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                                .frame(width: 52, alignment: .trailing)
+                            Text(bytes(process.memoryBytes))
+                                .foregroundStyle(.secondary)
+                                .monospacedDigit()
+                                .frame(width: 72, alignment: .trailing)
+                        }
+                        .font(.caption)
+                        .accessibilityElement(children: .combine)
                     }
-                    .font(.caption)
                 }
             }
         }
@@ -285,7 +346,7 @@ struct StatusView: View {
     // MARK: Formatting
 
     private func bytes(_ value: Int64) -> String {
-        ByteCountFormatter.string(fromByteCount: value, countStyle: .file)
+        localizedByteCount(value)
     }
 
     private func zeroDecimal(_ value: Double) -> String {
@@ -326,10 +387,27 @@ struct MetricCard: View {
                     .font(.caption2)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
+                    .monospacedDigit()
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(10)
-        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 10))
+        // The shared content-card pattern: regular material, continuous
+        // corners, 10–12pt radius band.
+        .background(.regularMaterial,
+                    in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+    }
+}
+
+/// Applies a fixed Y domain to a chart when one is given; `nil` keeps the
+/// dynamic range. Private to the Status charts.
+private extension View {
+    @ViewBuilder
+    func chartYDomain(_ domain: ClosedRange<Double>?) -> some View {
+        if let domain {
+            chartYScale(domain: domain)
+        } else {
+            self
+        }
     }
 }

@@ -101,3 +101,22 @@ extension EnvironmentValues {
         set { self[L10nKey.self] = newValue }
     }
 }
+
+// MARK: Shared byte rendering
+
+/// One localized byte rendering for every row, card and preview: the CLI's
+/// own `sizeLabel` carries English units («394.7MB»), while the ru locale
+/// must read «394,7 МБ». ByteCountFormatter takes the current locale, so the
+/// number follows the system language (hig42-design typography §1.3).
+func localizedByteCount(_ value: Int64) -> String {
+    ByteCountFormatter.string(fromByteCount: value, countStyle: .file)
+}
+
+/// The row's size text: the localized rendering of the parsed byte count,
+/// with the CLI's raw `sizeLabel` as the fallback for items without one.
+func localizedByteLabel(_ bytes: Int64?, fallback: String) -> String? {
+    if let bytes {
+        return localizedByteCount(bytes)
+    }
+    return fallback.isEmpty ? nil : fallback
+}

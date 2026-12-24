@@ -717,8 +717,13 @@ final class CleanModel: ObservableObject {
     private func mutateWhitelist(_ mutate: () throws -> [String]) {
         do {
             whitelist = try mutate()
+            patternError = nil
         } catch {
-            // A failed write is soft: the file stays the source of truth.
+            // A failed write is soft: the file stays the source of truth, and
+            // the row under the card explains why the change did not stick —
+            // a silent catch left the editor looking broken.
+            patternError = localization.string("clean.exclusionsInvalid",
+                                               [Self.patternErrorDetail(error)])
             reloadWhitelist()
         }
     }
@@ -1071,7 +1076,8 @@ final class CleanModel: ObservableObject {
                 OperationItem(id: item.path,
                               label: displayName(of: item.path),
                               detail: item.path,
-                              size: item.sizeLabel.isEmpty ? nil : item.sizeLabel)
+                              size: localizedByteLabel(item.sizeBytes,
+                                                       fallback: item.sizeLabel))
             }
         }
         return OperationPreview(heading: heading, summary: data.summary, items: items)

@@ -546,8 +546,13 @@ mod tests {
                 "the plan text is kept: {}", preview.stdout_text);
     }
 
-    /// The Cask preview's `◎ Example Cask [Brew] · 153.6MB` header names the
-    /// app without the marker, and the single item parses with its bytes.
+    /// The Cask preview's `◎ Example Cask [Brew] · <total>` header names the
+    /// app without the marker, and both `✓` lines parse: the bundle and the
+    /// personal-data entry under the Cask's own container. The packaged
+    /// fixture is an anonymized Mole 1.77.0 capture: the header carries the
+    /// Cask's total size (the bundle plus its personal data), while the item
+    /// lines carry their own sizes — the parser takes names from headers and
+    /// bytes from item lines only, so the two never have to agree.
     #[test]
     fn cask_preview_marker_is_not_part_of_the_name() {
         let text = std::fs::read_to_string(fixture("apps-cask-preview.stdout.txt"))
@@ -556,10 +561,18 @@ mod tests {
 
         assert_eq!(preview.app_name, "Example Cask");
         assert_eq!(preview.matched_count, 1);
-        assert_eq!(preview.items.len(), 1);
+        assert_eq!(preview.items.len(), 2,
+                   "the bundle and the personal-data entry both parse");
         assert_eq!(preview.items[0].path, "/Applications/Example Cask.app");
         assert_eq!(preview.items[0].size_bytes, Some(153_600_000));
-        assert_eq!(preview.total_bytes, 153_600_000);
+        assert_eq!(preview.items[1].path,
+                   "/var/folders/08/s979fjw972n3q9qhdbv35rtm0000gn/C/org.example.example-cask",
+                   "the personal-data container keeps the CLI's spelling");
+        assert_eq!(preview.items[1].size_bytes, Some(467_000));
+        assert_eq!(preview.total_bytes, 154_067_000,
+                   "the total sums the item lines, not the header's own size");
+        assert!(preview.stdout_text.contains("Personal data to remove"),
+                "the plan text is kept: {}", preview.stdout_text);
     }
 
     /// Both check marks are accepted, paths with spaces and Unicode survive,
