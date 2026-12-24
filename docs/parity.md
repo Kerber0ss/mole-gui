@@ -242,7 +242,7 @@ install.sh-путь (может запросить sudo). Для nightly-уст�
 | `mo uninstall NAME` (apply) | «Apps»: подтверждение → `trashItem` по каждому объекту с повторной проверкой identity/типа | частично | Режим Корзины совпадает с дефолтом CLI; не воспроизведены: ревью личных данных (`--with-data/--keep-data`, клавиша `D`), prompt «закрыть приложение?» для Running (GUI просто пропускает), `--permanent` | `AppsCheck`: safety rules, cask/running gates, real trash move |
 | `mo uninstall --permanent` | — | нет (сознательное отклонение: безвозвратного удаления в GUI нет) | — | `AppsCheck` (правила безопасности), grep кода: `rm -rf` отсутствует |
 | `mo uninstall --whitelist` | — | н/д (CLI отклоняет) | — | help uninstall |
-| Homebrew Cask: apply через `brew uninstall --cask` | «Apps»: Cask — только предпросмотр (контроллер без apply-handler) | частично (сознательное: см. раздел 3.2) | решение: apply-handler через brew с подтверждением (необратим) либо оставить preview-only | `AppsCheck`: cask gate |
+| Homebrew Cask: apply через `brew uninstall --cask` | «Apps»: Cask — только предпросмотр (контроллер без apply-handler) | частично (сознательное: см. раздел 3.2) | решение 2026-12-24: preview-only остаётся для v1; apply-handler через brew отложен за рамки первой версии | `AppsCheck`: cask gate |
 | `mo optimize --dry-run` | «Optimize»: задачи `➤`, иконки по kind, заметки здоровья, сводка CLI отдельно, raw stdout | есть (этап 08) | — | `OptimizeCheck` (`build.sh --check`), `cargo test`, `--live`; fixture `optimize.stdout.txt` |
 | `mo optimize` (apply) | «Optimize»: одно подтверждение → один вызов CLI, отчёт по классификации (heuristic), история `section=optimize` | есть | — | `OptimizeCheck`: apply classification, history; ручной apply на тестовой машине |
 | sudo в optimize (osascript-диалог Mole) | «Optimize»: подтверждение предупреждает — пароль запрашивает Mole, GUI не запускает sudo; отказ → sudo-задачи пропускаются | есть | — | `OptimizeCheck` (stub), ручной прогон |
@@ -305,8 +305,8 @@ CPU-алерты, `--debug`.
   размер Cask (бандл + личные данные), а строки `✓` — свои размеры. GUI парсит это общим парсером
   (`parse_uninstall_preview`: имена из заголовков, байты из строк `✓`); фикстура
   `apps-cask-preview.stdout.txt` — анонимизированный capture 1.77.0 этой формы.
-- Для полного паритета нужно решение: либо apply-handler через brew с явным предупреждением о
-  необратимости, либо оставить preview-only (текущее состояние — согласованное отклонение).
+- Решение 2026-12-24 (утверждено владельцем в плане приёмки): для v1 сохраняется preview-only;
+  apply-handler через brew с явным предупреждением о необратимости отложен за рамки первой версии.
 
 ### 3.3 Запущенные приложения
 
