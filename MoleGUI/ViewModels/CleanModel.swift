@@ -485,11 +485,19 @@ final class CleanModel: ObservableObject {
         // that did nothing.
         await MainActor.run { self.applyCliStarted = true }
 
+        // The CLI's live progress reaches the panel through the uniffi
+        // callback: the bar advances while `mo clean` removes, instead of
+        // sitting at zero until the run returns.
+        let reportProgress = context.progressReporter
+        let relay = CleanApplyProgressRelay { done, _, label in
+            reportProgress(Int(done), label)
+        }
         let data: CleanApplyData
         do {
-            data = try await scanner.apply(executable: executable, home: home,
-                                           withAdmin: withAdmin, previewToken: token,
-                                           exclusions: exclusions)
+            data = try await scanner.applyWithProgress(
+                executable: executable, home: home,
+                withAdmin: withAdmin, previewToken: token,
+                exclusions: exclusions, progress: relay)
         } catch is CancellationError {
             // The run consumed the preview: the selection (like the token)
             // belongs to it and resets with it.
@@ -989,6 +997,11 @@ final class CleanModel: ObservableObject {
         var applied: [String] = []
         if let summary = removedSummary(data) {
             applied.append(summary)
+        } else if data.status == .cancelled || data.status == .interrupted {
+            // Cancelled or interrupted before the summary block: the CLI's
+            // own per-section result rows («✓ Category · 12 items, 2MB») are
+            // what it actually removed so far, quoted verbatim.
+            applied.append(contentsOf: sectionResultRows(data))
         } else if data.status == .complete {
             // The CLI finished but printed no «Removed:» line: the report
             // still carries the completion — the CLI's own heading, quoted
@@ -1005,6 +1018,19 @@ final class CleanModel: ObservableObject {
     /// run that carried no «Removed:» line. The report entries are CLI
     /// quotes, so this fallback is the CLI's wording too.
     nonisolated static let cleanupCompleteHeading = "Cleanup complete"
+
+    /// The CLI's per-section result rows of a cancelled or interrupted run:
+    /// success-marked lines that carry the object counts («✓ Category · 12
+    /// items, 2MB»), quoted verbatim. Empty when the run printed none.
+    nonisolated static func sectionResultRows(_ data: CleanApplyData) -> [String] {
+        data.stdoutText
+            .split(whereSeparator: \.isNewline)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { line in
+                (line.hasPrefix("\u{2713}") || line.hasPrefix("\u{2714}"))
+                    && line.contains(" · ")
+            }
+    }
 
     /// The «Removed: … · N items» summary of the CLI, reconstructed from the
     /// parsed fields; nil when the CLI printed no such line. A singular
@@ -1192,6 +1218,20 @@ final class CleanModel: ObservableObject {
         case .generic:
             return l10n.string("clean.error.generic")
         }
+    }
+}
+
+/// Forwards the Clean CLI's live progress callback (a uniffi callback
+/// interface, called from the pty thread) to the shared workflow panel.
+private final class CleanApplyProgressRelay: CleanApplyProgress, @unchecked Sendable {
+    private let report: @Sendable (UInt32, UInt32, String) -> Void
+
+    init(_ report: @escaping @Sendable (UInt32, UInt32, String) -> Void) {
+        self.report = report
+    }
+
+    func progress(done: UInt32, total: UInt32, label: String) {
+        report(done, total, label)
     }
 }
 

@@ -125,6 +125,16 @@ struct OperationApplyContext {
         onProgress(OperationProgress(done: done, total: total, current: current))
     }
 
+    /// A `Sendable` reporter for a producer that lives on another thread (the
+    /// Clean CLI's live progress callback).
+    var progressReporter: @Sendable (Int, String?) -> Void {
+        let report = onProgress
+        let total = total
+        return { done, current in
+            report(OperationProgress(done: done, total: total, current: current))
+        }
+    }
+
     func recordApplied(_ label: String) {
         collector.recordApplied(label)
     }

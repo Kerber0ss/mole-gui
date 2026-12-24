@@ -63,6 +63,9 @@ struct CleanCheck {
         try await labeled("scanner non-zero exit") { try await checkScannerNonZeroExit() }
         try await labeled("scanner cancel reaps child") { try await checkScannerCancel() }
         try await labeled("scanner preview tokens") { try await checkScannerPreviewTokens() }
+        try await labeled("apply progress feed") {
+            try await checkApplyProgressFeed()
+        }
         try await labeled("item sorting") {
             try await checkItemSorting(resourcePath: resourcePath)
         }
@@ -379,6 +382,39 @@ struct CleanCheck {
         }
         try require(!FileManager.default.fileExists(atPath: marker.path),
                     "a refused token never spawns the CLI")
+    }
+
+    /// The live apply progress: the CLI's `Cleaning <section> i/n` spinner
+    /// labels reach the interface through the uniffi callback while the run
+    /// is still going — the bar no longer sits at zero until the end.
+    private static func checkApplyProgressFeed() async throws {
+        let fixture = try Fixture(name: "apply-progress")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let cache = home.appendingPathComponent("Library/Caches/example").path
+        let script = try fixture.script(named: "mo-progress", body: """
+            if [ "$1" = "clean" ] && [ "$2" = "--dry-run" ]; then
+                mkdir -p "$HOME/.config/mole"
+                printf '=== User essentials ===\n%s  # 4KB\n' "\(cache)" > "$HOME/.config/mole/clean-list.txt"
+                printf 'Dry run complete\n'
+            else
+                printf '  \u{2816} Cleaning User essentials 1/3\r'
+                printf '  \u{2832} Cleaning User essentials 2/3\r'
+                printf '\n=====\nCleanup complete\nRemoved: 4KB · 3 items\n=====\n'
+            fi
+            """)
+        let scanner = CleanScanner()
+        let preview = try await scanner.scan(executable: script, home: home.path)
+        try require(!preview.previewToken.isEmpty, "the preview issues a token")
+        let probe = ProgressProbe()
+        let data = try await scanner.applyWithProgress(
+            executable: script, home: home.path, withAdmin: false,
+            previewToken: preview.previewToken, exclusions: [], progress: probe)
+        try require(data.status == .complete, "the stub apply completes")
+        let samples = probe.recorded
+        try require(!samples.isEmpty, "the live progress reached the interface")
+        try require(samples.contains { $0.done > 0 && $0.label.contains("User essentials") },
+                    "a running sample carries the section and its index: \(samples)")
     }
 
     /// B2: the preview list orders by name, byte size or modification date,
@@ -1523,6 +1559,19 @@ struct CleanCheck {
         try require(CleanModel.applyReportEntries(bare, l10n: english).applied == ["Cleanup complete"],
                     "the completion fallback is the CLI heading")
         try require(CleanModel.removedSummary(bare) == nil)
+
+        // A cancelled run without the summary block reports what the CLI
+        // already removed — its own per-section result rows, verbatim.
+        let cancelledPartial = CleanApplyData(
+            status: .cancelled, removedLabel: nil, removedBytes: nil,
+            itemCount: 0, admin: true, summary: nil,
+            stdoutText: "  ✓ User essentials · 12 items, 2MB\n  ✓ App caches · 4KB\n"
+                + "=====\nCleanup cancelled\n=====\n",
+            stderrText: "", exitCode: 0)
+        let cancelledEntries = CleanModel.applyReportEntries(cancelledPartial, l10n: english)
+        try require(cancelledEntries.applied == ["✓ User essentials · 12 items, 2MB",
+                                                 "✓ App caches · 4KB"],
+                    "the partial rows are quoted: \(cancelledEntries.applied)")
     }
 
     /// The confirmed apply, end to end on a stub `mo` with the gate opened
@@ -2394,6 +2443,25 @@ struct CleanCheck {
 
 /// A scratch directory with `mo` stand-in scripts and isolated homes,
 /// following the AnalyzeCheck fixture pattern.
+/// Collects the live progress samples of an apply (the uniffi callback is
+/// called from the scanner's thread).
+private final class ProgressProbe: CleanApplyProgress, @unchecked Sendable {
+    private let lock = NSLock()
+    private var samples: [(done: UInt32, total: UInt32, label: String)] = []
+
+    func progress(done: UInt32, total: UInt32, label: String) {
+        lock.lock()
+        samples.append((done, total, label))
+        lock.unlock()
+    }
+
+    var recorded: [(done: UInt32, total: UInt32, label: String)] {
+        lock.lock()
+        defer { lock.unlock() }
+        return samples
+    }
+}
+
 private struct Fixture {
     let directory: URL
 

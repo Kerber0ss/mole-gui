@@ -30,6 +30,10 @@ struct OperationPanel: View {
     /// operation (Apps: «Удалить и очистить X…»); `nil` keeps the generic
     /// «Apply».
     var confirmActionLabel: String? = nil
+    /// The apply step's own verb: Clean deletes irreversibly («Удалить…»),
+    /// the other sections keep the generic «Применить…». `nil` keeps the
+    /// shared label.
+    var applyActionLabel: String? = nil
     @Environment(\.l10n) private var l10n
     /// The item list's ordering (B2): name, byte size or modification date.
     /// `@StateObject` so the choice survives the pane's re-initializations
@@ -188,7 +192,7 @@ struct OperationPanel: View {
                     // The gate (a closed release gate, a stale preview) keeps
                     // the button unavailable and explains why; an unavailable
                     // primary action is not drawn prominent.
-                    Button(l10n.string("operation.apply")) {
+                    Button(applyActionLabel ?? l10n.string("operation.apply")) {
                         controller.requestConfirmation()
                     }
                     .disabled(true)
@@ -200,7 +204,7 @@ struct OperationPanel: View {
                     // The phase's primary action: the only prominent button
                     // on the screen (HIG: one or two, and never in the
                     // toolbar as well).
-                    Button(l10n.string("operation.apply")) {
+                    Button(applyActionLabel ?? l10n.string("operation.apply")) {
                         controller.requestConfirmation()
                     }
                     .buttonStyle(.borderedProminent)

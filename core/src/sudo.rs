@@ -37,6 +37,11 @@ use tokio::sync::watch;
 
 use crate::{MoleError, CHILD_PATH};
 
+/// A live progress callback of a pty session: every complete line or
+/// carriage-return segment the session writes, ANSI-free and trimmed. The
+/// session never blocks on it.
+pub(crate) type PtyProgress = Arc<dyn Fn(&str) + Send + Sync>;
+
 /// The wrapper the pty child runs. `sudo -v` authenticates inside this
 /// session (the dialog is raised by PAM; nothing is written into the pty),
 /// and `exec "$0" "$@"` replaces the shell with Mole while keeping the
@@ -131,6 +136,17 @@ pub(crate) fn run_pty_session(
     session: &PtySession,
     cancel: &AtomicBool,
 ) -> Result<PtyOutcome, MoleError> {
+    run_pty_session_observed(session, cancel, None)
+}
+
+/// The session with a live line observer: `progress` receives every complete
+/// segment as it arrives (the spinner's `Cleaning … i/n` labels become a real
+/// progress feed), while the returned outcome still carries the whole text.
+pub(crate) fn run_pty_session_observed(
+    session: &PtySession,
+    cancel: &AtomicBool,
+    progress: Option<&PtyProgress>,
+) -> Result<PtyOutcome, MoleError> {
     // The C strings and the pointer arrays are built before the fork:
     // between fork and execve the child must not allocate (the parent is
     // multi-threaded, the heap may be mid-mutation).
@@ -211,6 +227,8 @@ pub(crate) fn run_pty_session(
     let mut timed_out = false;
     let mut stopped = false; // the group already received its SIGTERM
     let mut kill_at: Option<Instant> = None;
+    let mut tap = SegmentTap::default();
+    let mut emitted = 0usize;
 
     loop {
         // Cancellation or timeout: SIGTERM the whole process group once —
@@ -244,6 +262,10 @@ pub(crate) fn run_pty_session(
         let ready = unsafe { libc::poll(&mut pollfd, 1, 25) };
         if ready > 0 {
             drain_available(master, &mut buf, &mut raw);
+            if let Some(callback) = progress {
+                tap.push(&raw[emitted..], callback, false);
+                emitted = raw.len();
+            }
         }
 
         // Reap the child; once it is gone, take the last bytes and finish.
@@ -261,6 +283,9 @@ pub(crate) fn run_pty_session(
         }
     }
 
+    if let Some(callback) = progress {
+        tap.push(&raw[emitted..], callback, true);
+    }
     unsafe { libc::close(master) };
 
     Ok(PtyOutcome {
@@ -323,11 +348,21 @@ pub(crate) async fn run_pty_session_async(
     session: PtySession,
     cancelled: watch::Receiver<bool>,
 ) -> Result<PtyOutcome, MoleError> {
+    run_pty_session_async_observed(session, cancelled, None).await
+}
+
+/// The async wrapper of [`run_pty_session_observed`]: the observer rides
+/// into the blocking thread and fires from there.
+pub(crate) async fn run_pty_session_async_observed(
+    session: PtySession,
+    cancelled: watch::Receiver<bool>,
+    progress: Option<PtyProgress>,
+) -> Result<PtyOutcome, MoleError> {
     let cancel = Arc::new(AtomicBool::new(false));
 
     let cancel_for_blocking = Arc::clone(&cancel);
     let handle = tokio::task::spawn_blocking(move || {
-        run_pty_session(&session, &cancel_for_blocking)
+        run_pty_session_observed(&session, &cancel_for_blocking, progress.as_ref())
     });
 
     // Watch channel → atomic flag: the session's cancellation pattern.
@@ -353,6 +388,43 @@ pub(crate) async fn run_pty_session_async(
     let mut outcome = joined?;
     outcome.cancelled = cancel.load(Ordering::SeqCst) || *peek.borrow();
     Ok(outcome)
+}
+
+/// Splits the pty byte stream into complete segments (`\n` and `\r` both
+/// end one — a tty spinner repaints its line with `\r`) and hands each to the
+/// observer as ANSI-free trimmed text. An incomplete tail waits for the next
+/// read; the final flush emits it.
+#[derive(Default)]
+pub(crate) struct SegmentTap {
+    pending: String,
+}
+
+impl SegmentTap {
+    pub(crate) fn push(&mut self, bytes: &[u8], callback: &PtyProgress, flush: bool) {
+        if !bytes.is_empty() {
+            self.pending.push_str(&String::from_utf8_lossy(bytes));
+        }
+        let mut start = 0;
+        for (index, character) in self.pending.char_indices() {
+            if character == '\n' || character == '\r' {
+                emit_segment(&self.pending[start..index], callback);
+                start = index + character.len_utf8();
+            }
+        }
+        self.pending.drain(..start);
+        if flush && !self.pending.is_empty() {
+            emit_segment(&self.pending, callback);
+            self.pending.clear();
+        }
+    }
+}
+
+fn emit_segment(segment: &str, callback: &PtyProgress) {
+    let cleaned = crate::strip_ansi(segment);
+    let trimmed = cleaned.trim();
+    if !trimmed.is_empty() {
+        callback(trimmed);
+    }
 }
 
 // ---------------------------------------------------------------------------

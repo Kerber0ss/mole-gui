@@ -50,7 +50,7 @@
 "preview.sort.date" = "Дата";
 "operation.progress" = "%1$d из %2$d";
 "operation.progress.label" = "Ход применения";
-"operation.applied" = "Применено";
+"operation.applied" = "Удалено";
 "operation.skipped" = "Пропущено";
 "operation.failedItems" = "Ошибки";
 "operation.failedHeadline" = "Операция завершилась ошибкой";
@@ -198,6 +198,7 @@
 "clean.confirmExcluded" = "Снятые галки элементы исключаются только из этого запуска: применение защищает их временным блоком в whitelist, который затем удаляется.";
 "clean.cliOutput" = "Вывод CLI";
 "clean.confirmNote" = "Mole удаляет подтверждённые элементы сам и необратимо (rm -rf): отката нет, копии в Корзине нет — и запуск может опорожнить ~/.Trash. Whitelist Mole — единственная защита путей. Применение пересканирует заново, поэтому точный состав может немного разойтись с этим предпросмотром.";
+"clean.apply.action" = "Удалить…";
 "clean.apply.gateNote" = "Применение недоступно: эта сборка собрана без фичи destructive-clean (MOLE_GUI_CLEAN_APPLY=0 тоже выключает apply).";
 "clean.apply.disabled" = "Настоящий apply Mole выключен: в этой сборке нет фичи destructive-clean (или задан MOLE_GUI_CLEAN_APPLY=0). Ничего не удалено.";
 "clean.apply.stalePreview" = "Предпросмотр устарел — запустите свежий предпросмотр перед применением.";

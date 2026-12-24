@@ -316,6 +316,36 @@ impl CleanScanner {
         preview_token: String,
         exclusions: Vec<String>,
     ) -> Result<CleanApplyData, MoleError> {
+        self.apply_impl(executable, home, with_admin, preview_token, exclusions, None)
+            .await
+    }
+
+    /// The same apply, reporting live progress: the CLI's per-item spinner
+    /// labels arrive as a cumulative count while it removes (B-series UX:
+    /// the panel bar no longer sits at zero until the run returns).
+    pub async fn apply_with_progress(
+        &self,
+        executable: String,
+        home: String,
+        with_admin: bool,
+        preview_token: String,
+        exclusions: Vec<String>,
+        progress: Box<dyn CleanApplyProgress>,
+    ) -> Result<CleanApplyData, MoleError> {
+        self.apply_impl(executable, home, with_admin, preview_token, exclusions,
+                        Some(progress))
+            .await
+    }
+
+    async fn apply_impl(
+        &self,
+        executable: String,
+        home: String,
+        with_admin: bool,
+        preview_token: String,
+        exclusions: Vec<String>,
+        progress: Option<Box<dyn CleanApplyProgress>>,
+    ) -> Result<CleanApplyData, MoleError> {
         if !Path::new(&executable).is_absolute() {
             return Err(MoleError::RelativePath);
         }
@@ -362,7 +392,8 @@ impl CleanScanner {
             )?)
         };
 
-        let data = run_apply(&executable, &home, with_admin, cancelled).await?;
+        let sink = progress.map(progress_sink);
+        let data = run_apply(&executable, &home, with_admin, cancelled, sink).await?;
         // The CLI ran against this preview (whatever it reported): spend the
         // token — a second apply requires a fresh preview.
         if let Ok(mut slot) = self.token.lock() {
@@ -561,6 +592,79 @@ fn list_mtime(path: &Path) -> Option<SystemTime> {
 }
 
 // ---------------------------------------------------------------------------
+// Live progress of the apply
+// ---------------------------------------------------------------------------
+
+/// The interface receives the running apply's progress: objects the CLI has
+/// already removed (cumulative over finished sections plus the running one),
+/// the running section's own total and its name.
+#[uniffi::export(callback_interface)]
+pub trait CleanApplyProgress: Send + Sync {
+    fn progress(&self, done: u32, total: u32, label: String);
+}
+
+/// Reads the CLI's per-item spinner labels (`Cleaning <description> i/n`)
+/// from the live session feed and turns them into one cumulative count: a
+/// finished section adds its total, the running section adds its index. The
+/// callback fires at most every 200 ms.
+#[derive(Default)]
+struct ApplyProgressTracker {
+    completed: u32,
+    section: String,
+    section_total: u32,
+    last_emit: Option<std::time::Instant>,
+}
+
+impl ApplyProgressTracker {
+    fn feed(&mut self, segment: &str) -> Option<(u32, u32, String)> {
+        const MARKER: &str = "Cleaning ";
+        let marker = segment.find(MARKER)?;
+        let rest = &segment[marker + MARKER.len()..];
+        let (head, tail) = rest.rsplit_once(' ')?;
+        let (index, total) = tail.split_once('/')?;
+        let index: u32 = index.trim().parse().ok()?;
+        let total: u32 = total.trim().parse().ok()?;
+        let section = head.trim();
+        if section.is_empty() || total == 0 {
+            return None;
+        }
+        if section != self.section {
+            self.completed = self.completed.saturating_add(self.section_total);
+            self.section = section.to_owned();
+        }
+        self.section_total = total;
+        let now = std::time::Instant::now();
+        if let Some(last) = self.last_emit {
+            if now.duration_since(last) < std::time::Duration::from_millis(200) {
+                return None;
+            }
+        }
+        self.last_emit = Some(now);
+        Some((
+            self.completed.saturating_add(index.min(total)),
+            total,
+            self.section.clone(),
+        ))
+    }
+}
+
+/// The line sink a live callback and a tracker form: every session segment
+/// goes through the tracker, and an accepted sample reaches the interface.
+fn progress_sink(progress: Box<dyn CleanApplyProgress>) -> crate::sudo::PtyProgress {
+    let sink = Arc::new(progress);
+    let tracker = Mutex::new(ApplyProgressTracker::default());
+    Arc::new(move |line: &str| {
+        let sample = {
+            let mut tracker = tracker.lock().unwrap_or_else(|error| error.into_inner());
+            tracker.feed(line)
+        };
+        if let Some((done, total, label)) = sample {
+            sink.progress(done, total, label);
+        }
+    })
+}
+
+// ---------------------------------------------------------------------------
 // The real apply
 // ---------------------------------------------------------------------------
 
@@ -612,6 +716,7 @@ async fn run_apply(
     home: &str,
     with_admin: bool,
     mut cancelled: watch::Receiver<bool>,
+    progress: Option<crate::sudo::PtyProgress>,
 ) -> Result<CleanApplyData, MoleError> {
     if !apply_gate_allows() {
         return Err(MoleError::ApplyDisabled);
@@ -627,7 +732,8 @@ async fn run_apply(
             env: sudo::sudo_session_env(home),
             timeout: Duration::from_secs(CLEAN_APPLY_TIMEOUT_SECS),
         };
-        let outcome = sudo::run_pty_session_async(session, cancelled).await?;
+        let outcome = sudo::run_pty_session_async_observed(session, cancelled, progress)
+            .await?;
         // A pty session merges stdout and stderr into its one stream.
         Ok(apply_data_from_text(
             &outcome.text,
@@ -638,7 +744,7 @@ async fn run_apply(
             outcome.timed_out,
         ))
     } else {
-        run_apply_direct(executable, home, cancelled).await
+        run_apply_direct(executable, home, cancelled, progress.as_ref()).await
     }
 }
 
@@ -808,6 +914,7 @@ async fn run_apply_direct(
     executable: &str,
     home: &str,
     mut cancelled: watch::Receiver<bool>,
+    progress: Option<&crate::sudo::PtyProgress>,
 ) -> Result<CleanApplyData, MoleError> {
     let user = crate::optimize::child_user(
         std::env::var("USER").ok(),
@@ -829,6 +936,7 @@ async fn run_apply_direct(
     let mut stdout_pipe = child.stdout.take().expect("piped stdout");
     let mut stderr_pipe = child.stderr.take().expect("piped stderr");
 
+    let mut tap = crate::sudo::SegmentTap::default();
     let mut stdout_buf: Vec<u8> = Vec::new();
     let mut stderr_buf: Vec<u8> = Vec::new();
     let mut stdout_done = false;
@@ -851,8 +959,18 @@ async fn run_apply_direct(
             }
             read = stdout_pipe.read_buf(&mut stdout_buf), if !stdout_done => {
                 match read {
-                    Ok(0) | Err(_) => stdout_done = true,
-                    Ok(_) => {}
+                    Ok(0) | Err(_) => {
+                        if let Some(callback) = progress {
+                            tap.push(&[], callback, true);
+                        }
+                        stdout_done = true;
+                    }
+                    Ok(read) => {
+                        if let Some(callback) = progress {
+                            let start = stdout_buf.len() - read;
+                            tap.push(&stdout_buf[start..], callback, false);
+                        }
+                    }
                 }
             }
             read = stderr_pipe.read_buf(&mut stderr_buf), if !stderr_done => {
@@ -865,6 +983,9 @@ async fn run_apply_direct(
     }
 
     let status = finish_apply_child(&mut child).await.map_err(launch_error)?;
+    if let Some(callback) = progress {
+        tap.push(&[], callback, true);
+    }
     // A signal-ended child carries no code; the only signals this module
     // sends are SIGTERM (trapped by Mole, surfacing as its own code) and
     // SIGKILL — the shell convention for the latter is 128 + 9.
@@ -2827,6 +2948,34 @@ exec /bin/sleep 30"#,
                 env_with(&[("MOLE_GUI_CLEAN_APPLY", value)])
             ), "kill switch: {value:?}");
         }
+    }
+
+    /// The live progress of an apply: the CLI's `Cleaning <section> i/n`
+    /// spinner labels become one cumulative count (finished sections add
+    /// their totals), unrelated lines are ignored, and samples are throttled.
+    #[test]
+    fn apply_progress_tracker_counts_sections() {
+        let mut tracker = ApplyProgressTracker::default();
+        assert_eq!(
+            tracker.feed("\u{2816} Cleaning User essentials 3/10"),
+            Some((3, 10, "User essentials".to_owned()))
+        );
+        // A second sample inside the throttle window is dropped.
+        assert_eq!(tracker.feed("\u{2832} Cleaning User essentials 4/10"), None);
+        // A finished section adds its total to the next one.
+        std::thread::sleep(std::time::Duration::from_millis(210));
+        assert_eq!(
+            tracker.feed("Cleaning App caches 2/5"),
+            Some((12, 5, "App caches".to_owned()))
+        );
+        // Lines without the marker, counters beyond the total and malformed
+        // labels never produce a sample.
+        assert_eq!(tracker.feed("Removed: 1.2GB · 42 items"), None);
+        std::thread::sleep(std::time::Duration::from_millis(210));
+        assert_eq!(tracker.feed("Cleaning B 9/4"), Some((19, 4, "B".to_owned())));
+        std::thread::sleep(std::time::Duration::from_millis(210));
+        assert_eq!(tracker.feed("Cleaning nope 1/0"), None);
+        assert_eq!(tracker.feed("Cleaning no counters"), None);
     }
 
     /// Serializes the tests that read or write the process environment

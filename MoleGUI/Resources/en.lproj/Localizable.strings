@@ -50,7 +50,7 @@
 "preview.sort.date" = "Date";
 "operation.progress" = "%1$d of %2$d";
 "operation.progress.label" = "Apply progress";
-"operation.applied" = "Applied";
+"operation.applied" = "Removed";
 "operation.skipped" = "Skipped";
 "operation.failedItems" = "Failed";
 "operation.failedHeadline" = "The operation failed";
@@ -198,6 +198,7 @@
 "clean.confirmExcluded" = "The unticked items are excluded from this run only: the apply protects them through a temporary whitelist block that is removed afterwards.";
 "clean.cliOutput" = "CLI output";
 "clean.confirmNote" = "Mole removes the confirmed items itself, irreversibly (rm -rf): there is no undo and no copy in the Trash — and the run may empty ~/.Trash. The Mole whitelist is the only protection of paths. Applying rescans from scratch, so the exact set may differ slightly from this preview.";
+"clean.apply.action" = "Delete…";
 "clean.apply.gateNote" = "Applying is unavailable: this build was compiled without the destructive-clean feature (MOLE_GUI_CLEAN_APPLY=0 also disables it).";
 "clean.apply.disabled" = "Real Mole apply is disabled: this build has no destructive-clean feature (or MOLE_GUI_CLEAN_APPLY=0). Nothing was removed.";
 "clean.apply.stalePreview" = "The preview is stale — run a fresh preview before applying.";

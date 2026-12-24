@@ -157,7 +157,9 @@ struct CleanView: View {
         OperationPanel(controller: clean.controller,
                        showsPreviewItems: false,
                        confirmNote: confirmNote,
-                       applyGate: clean.applyGateNote(l10n))
+                       applyGate: clean.applyGateNote(l10n),
+                       confirmActionLabel: l10n.string("clean.apply.action"),
+                       applyActionLabel: l10n.string("clean.apply.action"))
     }
 
     /// The confirmation warning: the CLI's own semantics — irreversible
