@@ -156,6 +156,131 @@ impl AppsScanner {
 }
 
 // ---------------------------------------------------------------------------
+// Privileged Trash move (B1)
+// ---------------------------------------------------------------------------
+
+/// The Trash move of objects the user cannot move alone (a root-owned
+/// container, an immutable flag): one pty sudo session — the same mechanism
+/// Clean uses — that authenticates with `sudo -v` and renames every object
+/// into the Trash. The script is a constant; the trash directory and every
+/// path travel as positional argv elements after it, never interpolated, so a
+/// path with spaces or shell metacharacters cannot inject. A name collision
+/// gets a numeric suffix instead of overwriting an existing Trash item.
+const ADMIN_TRASH_SCRIPT: &str = r#"dest="$1"; shift
+mkdir -p "$dest" || exit 3
+for p in "$@"; do
+  name=${p##*/}
+  [ -n "$name" ] || name=item
+  target="$dest/$name"
+  i=1
+  while [ -e "$target" ]; do target="$dest/$name-$i"; i=$((i+1)); done
+  if /bin/mv -- "$p" "$target" 2>/dev/null; then printf 'moved: %s\n' "$p"; else printf 'failed: %s\n' "$p"; fi
+done
+"#;
+
+/// The bound of one privileged Trash move: `sudo -v` plus a handful of
+/// same-volume renames.
+const ADMIN_TRASH_TIMEOUT_SECS: u64 = 300;
+
+/// What one privileged Trash move did. A path counts as moved exactly when it
+/// is gone afterwards — the session text is diagnostics, not the decision. A
+/// refused sudo leaves every path in `failed`, so the caller marks them
+/// skipped instead of pretending they were removed.
+#[derive(uniffi::Record, Clone, Debug)]
+pub struct AdminTrashResult {
+    pub moved: Vec<String>,
+    pub failed: Vec<String>,
+    /// The merged session text (stdout + stderr of the pty), for diagnostics.
+    pub text: String,
+    pub cancelled: bool,
+}
+
+/// Move `paths` to `home/.Trash` through the privileged pty session. Each
+/// path must be absolute and free of `..`; `/` and the home itself are
+/// refused. The caller has already run the apply-time gates — this function
+/// renames and decides nothing about protected roots.
+#[uniffi::export(async_runtime = "tokio")]
+pub async fn admin_trash(paths: Vec<String>, home: String) -> Result<AdminTrashResult, MoleError> {
+    if home.is_empty() || !Path::new(&home).is_absolute() {
+        return Err(MoleError::InvalidPath {
+            detail: "the trash home must be absolute".to_owned(),
+        });
+    }
+    let validated = validate_admin_paths(&paths, &home)?;
+    if validated.is_empty() {
+        return Ok(AdminTrashResult {
+            moved: Vec::new(),
+            failed: Vec::new(),
+            text: String::new(),
+            cancelled: false,
+        });
+    }
+
+    let trash = format!("{}/.Trash", home.trim_end_matches('/'));
+    // `sh -c SCRIPT name args…` makes `name` the shell's `$0`; the script
+    // reads the trash directory as `$1`, so a placeholder takes `$0`.
+    let mut shell_args = vec![
+        "-c".to_owned(),
+        ADMIN_TRASH_SCRIPT.to_owned(),
+        "mole-gui-trash".to_owned(),
+        trash,
+    ];
+    shell_args.extend(validated.iter().cloned());
+    let session = crate::sudo::PtySession {
+        argv: crate::sudo::sudo_session_argv("/bin/sh", &shell_args),
+        env: crate::sudo::sudo_session_env(&home),
+        timeout: Duration::from_secs(ADMIN_TRASH_TIMEOUT_SECS),
+    };
+    let (_sender, receiver) = watch::channel(false);
+    let outcome = crate::sudo::run_pty_session_async(session, receiver).await?;
+
+    // The decision is the filesystem, not the session text: an object that is
+    // gone moved, one still there did not.
+    let mut moved = Vec::new();
+    let mut failed = Vec::new();
+    if !outcome.cancelled {
+        for path in &validated {
+            if Path::new(path).exists() {
+                failed.push(path.clone());
+            } else {
+                moved.push(path.clone());
+            }
+        }
+    }
+    Ok(AdminTrashResult {
+        moved,
+        failed,
+        text: outcome.text,
+        cancelled: outcome.cancelled,
+    })
+}
+
+/// The path validation of a privileged Trash move: every path absolute,
+/// without `..` or control characters, and neither `/` nor the home itself.
+fn validate_admin_paths(paths: &[String], home: &str) -> Result<Vec<String>, MoleError> {
+    let home_trimmed = home.trim_end_matches('/');
+    let mut validated = Vec::new();
+    for path in paths {
+        let candidate = Path::new(path);
+        let refusable = path.is_empty()
+            || !candidate.is_absolute()
+            || path.chars().any(|c| c == '\n' || c == '\0')
+            || candidate
+                .components()
+                .any(|component| component == std::path::Component::ParentDir)
+            || path.trim_end_matches('/').is_empty()
+            || path.trim_end_matches('/') == home_trimmed;
+        if refusable {
+            return Err(MoleError::InvalidPath {
+                detail: path.clone(),
+            });
+        }
+        validated.push(path.clone());
+    }
+    Ok(validated)
+}
+
+// ---------------------------------------------------------------------------
 // Child process
 // ---------------------------------------------------------------------------
 
@@ -822,6 +947,28 @@ exec /bin/sleep 30"#,
                          Err(MoleError::InvalidPath { .. })));
         assert!(matches!(scanner.preview("relative/mo".to_owned(), "x".to_owned()).await,
                          Err(MoleError::RelativePath)));
+    }
+
+    /// The privileged Trash move validates before anything spawns: a
+    /// relative path, `..`, `/` and the home itself are refused.
+    #[tokio::test]
+    async fn admin_trash_validates_paths() {
+        let home = "/Users/tester";
+        assert!(validate_admin_paths(&["/Users/tester/Library/x".to_owned()], home).is_ok());
+        for bad in [
+            "relative".to_owned(),
+            "/a/../b".to_owned(),
+            "/".to_owned(),
+            String::new(),
+            "/x/\n".to_owned(),
+            home.to_owned(),
+        ] {
+            assert!(matches!(validate_admin_paths(&[bad.clone()], home),
+                             Err(MoleError::InvalidPath { .. })),
+                    "refused: {bad:?}");
+        }
+        assert!(matches!(admin_trash(vec!["/x".to_owned()], "relative".to_owned()).await,
+                         Err(MoleError::InvalidPath { .. })));
     }
 
     fn fs_read(path: &str) -> String {

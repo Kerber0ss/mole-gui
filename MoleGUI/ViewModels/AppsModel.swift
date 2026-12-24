@@ -1,5 +1,6 @@
 import AppKit
 import Combine
+import Darwin
 import Foundation
 
 /// Lifecycle of the Apps catalog scan, apart from the confirm/apply workflow
@@ -48,6 +49,10 @@ enum AppsSkipReason: Equatable {
     case cask
     /// The application itself is still running.
     case running
+    /// The object needs admin rights the session did not get (a refused sudo
+    /// dialog, or a rename the session still could not perform): it stays
+    /// where it is and the report says so.
+    case adminRequired
 }
 
 /// The identifiers of the running applications: bundle identifiers and the
@@ -82,10 +87,12 @@ private struct AppsPreviewStale: Error {}
 final class AppsApplyStateBox: @unchecked Sendable {
     private let lock = NSLock()
     private var objects: [String: CleanObjectSnapshot] = [:]
+    private var adminRequired: Set<String> = []
 
-    func set(objects: [String: CleanObjectSnapshot]) {
+    func set(objects: [String: CleanObjectSnapshot], adminRequired: Set<String>) {
         lock.lock()
         self.objects = objects
+        self.adminRequired = adminRequired
         lock.unlock()
     }
 
@@ -93,6 +100,15 @@ final class AppsApplyStateBox: @unchecked Sendable {
         lock.lock()
         defer { lock.unlock() }
         return objects
+    }
+
+    /// The preview-time measurement of objects the user cannot move to the
+    /// Trash alone (a root-owned object, an immutable flag, an unwritable
+    /// parent): they go through the privileged pty session.
+    func adminPaths() -> Set<String> {
+        lock.lock()
+        defer { lock.unlock() }
+        return adminRequired
     }
 }
 
@@ -131,6 +147,12 @@ final class AppsModel: ObservableObject {
     /// preview; its `stdoutText` feeds the CLI-output disclosure. Cleared on
     /// a new selection.
     @Published private(set) var removalPreview: AppRemovalPreview?
+    /// The preview items the user cannot move to the Trash alone (B1): the
+    /// confirmation names them before applying, and the apply routes exactly
+    /// these through the privileged (pty sudo) session instead of the plain
+    /// Trash move, so an object that needs admin rights is never a surprise
+    /// failure after the fact.
+    @Published private(set) var adminRequiredPaths: [String] = []
     /// Mirrors whether the selected app's apply (or its cancellation) is
     /// running, for the view: the catalog rows and the Refresh button are
     /// disabled while it runs.
@@ -352,6 +374,7 @@ final class AppsModel: ObservableObject {
         guard !applyInFlight else { return }
         selectedApp = entry
         removalPreview = nil
+        adminRequiredPaths = []
         lastPhase = nil
         previewGeneration += 1
         controllerSubscription?.cancel()
@@ -524,8 +547,11 @@ final class AppsModel: ObservableObject {
         }.value
         guard generation == self.previewGeneration else { throw AppsPreviewStale() }
         removalPreview = data
-        applyState.set(objects: measured)
-        return Self.flatPreview(of: data, entry: entry, home: home)
+        adminRequiredPaths = measured.adminRequired.sorted()
+        applyState.set(objects: measured.objects,
+                       adminRequired: measured.adminRequired)
+        return Self.flatPreview(of: data, entry: entry, home: home,
+                                modified: measured.modified)
     }
 
     // MARK: Apply
@@ -551,12 +577,13 @@ final class AppsModel: ObservableObject {
     /// included — stays off it, so progress reporting and the Cancel button
     /// keep working.
     nonisolated private func runApply(_ context: OperationApplyContext, entry: AppEntry) async throws {
-        let (l10n, state, home, runningSnapshot) = await MainActor.run {
+        let (l10n, state, adminPaths, home, runningSnapshot) = await MainActor.run {
             self.applyStartedAt = Date()
             self.confirmedApplyCounts = (UInt32(clamping: context.preview.items.count),
                                          self.removalPreview?.totalBytes ?? 0)
             self.refreshRunningSnapshot()
             return (self.localization, self.applyState.snapshot(),
+                    self.applyState.adminPaths(),
                     self.homePath, self.running)
         }
         // The probe for the checks: everything below runs off the main
@@ -578,6 +605,11 @@ final class AppsModel: ObservableObject {
             return
         }
 
+        // The objects the preview measured as needing admin rights (B1): they
+        // cannot move through `FileManager.trashItem`, so they collect here
+        // and one privileged pty session moves them all after the ordinary
+        // loop — the confirmation named them before the apply.
+        var adminItems: [(index: Int, item: OperationItem)] = []
         for (index, item) in context.preview.items.enumerated() {
             try context.checkCancelled()
             // The per-item belt-and-braces gate: a multi-app match can put
@@ -594,6 +626,9 @@ final class AppsModel: ObservableObject {
             }
             if let reason {
                 context.recordSkipped("\(item.label): \(Self.skipReasonText(reason, l10n: l10n))")
+            } else if adminPaths.contains(item.id) {
+                adminItems.append((index, item))
+                continue
             } else {
                 let url = URL(fileURLWithPath: item.id)
                 do {
@@ -607,6 +642,35 @@ final class AppsModel: ObservableObject {
                                           l10n.string("apps.apply.failed",
                                                       [error.localizedDescription]))
                 }
+            }
+            context.reportProgress(done: index + 1, current: item.detail ?? item.id)
+        }
+
+        guard !adminItems.isEmpty else { return }
+        // One sudo session for the whole admin batch — the same pty path
+        // Clean uses, so the user sees one system dialog, not one per object.
+        // A refused dialog (or a rename the session still cannot perform)
+        // leaves the object where it is: the report marks it skipped with the
+        // admin reason, never a silent failure.
+        var moved: Set<String> = []
+        do {
+            let result = try await adminTrash(paths: adminItems.map(\.item.id),
+                                              home: home)
+            moved = Set(result.moved)
+        } catch is CancellationError {
+            throw CancellationError()
+        } catch let error as MoleError {
+            if case .Cancelled = error { throw CancellationError() }
+            moved = []
+        } catch {
+            moved = []
+        }
+        for (index, item) in adminItems {
+            try context.checkCancelled()
+            if moved.contains(item.id) {
+                context.recordApplied(item.label)
+            } else {
+                context.recordSkipped("\(item.label): \(Self.skipReasonText(.adminRequired, l10n: l10n))")
             }
             context.reportProgress(done: index + 1, current: item.detail ?? item.id)
         }
@@ -853,6 +917,8 @@ final class AppsModel: ObservableObject {
             return l10n.string("apps.skip.cask")
         case .running:
             return l10n.string("apps.skip.running")
+        case .adminRequired:
+            return l10n.string("apps.skip.adminRequired")
         }
     }
 
@@ -866,17 +932,52 @@ final class AppsModel: ObservableObject {
     }
 
     /// The preview-time measurements, taken off the main actor: the object
-    /// identity snapshot of every listed path. Pure filesystem work — it
-    /// touches no actor state, and the first snapshot of a repeated path
-    /// wins, exactly as the preview listed it.
-    nonisolated static func measure(paths: [String]) -> [String: CleanObjectSnapshot] {
+    /// identity snapshot of every listed path plus the paths the user cannot
+    /// move to the Trash alone. Pure filesystem work — it touches no actor
+    /// state, and the first snapshot of a repeated path wins, exactly as the
+    /// preview listed it.
+    nonisolated static func measure(paths: [String]) -> (
+        objects: [String: CleanObjectSnapshot], adminRequired: Set<String>,
+        modified: [String: Date]
+    ) {
         var objects: [String: CleanObjectSnapshot] = [:]
+        var adminRequired: Set<String> = []
+        var modified: [String: Date] = [:]
         for path in paths {
             if objects[path] == nil, let snapshot = CleanModel.objectSnapshot(of: path) {
                 objects[path] = snapshot
             }
+            if requiresAdminToTrash(path: path) {
+                adminRequired.insert(path)
+            }
+            if modified[path] == nil,
+               let date = try? URL(fileURLWithPath: path)
+                   .resourceValues(forKeys: [.contentModificationDateKey])
+                   .contentModificationDate {
+                modified[path] = date
+            }
         }
-        return objects
+        return (objects, adminRequired, modified)
+    }
+
+    /// Whether moving the object to the Trash needs privileges the user does
+    /// not have on the object itself (B1): a root-owned object, an immutable
+    /// flag, or a parent directory (and the directory itself, for its
+    /// contents) the user cannot write. The check runs at preview time, so
+    /// the confirmation can name the objects before anything moves.
+    nonisolated static func requiresAdminToTrash(path: String) -> Bool {
+        guard path.hasPrefix("/") else { return false }
+        var info = stat()
+        guard lstat(path, &info) == 0 else { return false }
+        // A root-owned object, an immutable flag, or an object/parent the user
+        // cannot write: `FileManager.trashItem` would fail with "no access",
+        // so the object goes through the privileged session instead.
+        if info.st_uid != geteuid() { return true }
+        let immutable = UInt32(UF_IMMUTABLE) | UInt32(SF_IMMUTABLE)
+        if info.st_flags & immutable != 0 { return true }
+        let parent = (path as NSString).deletingLastPathComponent
+        if access(path, W_OK) != 0 || access(parent, W_OK) != 0 { return true }
+        return false
     }
 
     /// The flat `OperationPreview` the shared workflow confirms and applies:
@@ -885,7 +986,8 @@ final class AppsModel: ObservableObject {
     /// names the application the CLI actually matched — its own `◎` header
     /// when it carries one, the catalog entry otherwise.
     static func flatPreview(of data: AppRemovalPreview, entry: AppEntry,
-                            home: String) -> OperationPreview {
+                            home: String,
+                            modified: [String: Date] = [:]) -> OperationPreview {
         let items = data.items.map { item in
             let path = expandingHome(item.path, home: home)
             return OperationItem(id: path,

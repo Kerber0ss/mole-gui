@@ -226,6 +226,7 @@
 "apps.totalToRemove" = "Total to remove";
 "apps.previewOnly" = "Homebrew Cask: preview only. Mole GUI moves nothing for Casks — remove it with Homebrew.";
 "apps.confirmNote" = "Confirmed objects move to the Trash; space frees up after the Trash is emptied, and emptying the Trash is irreversible. Protected locations and the Trash are not applied, and a running app is not moved.";
+"apps.confirmNeedsAdmin" = "%d object(s) need admin rights: the system dialog will ask for authorisation, and a refused dialog leaves those objects in place.";
 "apps.confirm.action" = "Delete and clean up “%@”…";
 "apps.confirm.composition" = "What gets removed: “%@” and its leftover files — %@ in total — all of it to the Trash.";
 "apps.cliOutput" = "CLI output";
@@ -239,6 +240,7 @@
 "apps.error.generic" = "The apps scan did not complete.";
 "apps.error.ambiguous" = "Mole matched %d applications for this name. Refine the catalog name so exactly one app matches.";
 "apps.apply.failed" = "Could not move to the Trash: %@";
+"apps.adminNotice" = "%d object(s) need admin rights; applying will open the system dialog.";
 "apps.skip.relativePath" = "the path is not absolute or not standardizable";
 "apps.skip.missing" = "the object is gone";
 "apps.skip.symlink" = "symbolic links are not moved to the Trash";
@@ -247,6 +249,7 @@
 "apps.skip.changed" = "the object changed since the preview; refresh it";
 "apps.skip.cask" = "Homebrew Cask — Mole GUI moves nothing for Casks";
 "apps.skip.running" = "the app is running; quit it before removing";
+"apps.skip.adminRequired" = "needs admin rights the session did not get; the object was left in place";
 
 /* Optimize section */
 "optimize.heading" = "Optimize";

@@ -405,6 +405,13 @@ struct AppsView: View {
             if apps.isRunning(entry) {
                 warningRow(l10n.string("apps.skip.running"))
             }
+            // B1: the objects that need admin rights are named before the
+            // apply, so the sudo dialog of the confirmation is never a
+            // surprise.
+            if !apps.adminRequiredPaths.isEmpty {
+                warningRow(l10n.string("apps.adminNotice",
+                                       [apps.adminRequiredPaths.count]))
+            }
 
             if let controller = apps.controller {
                 // The confirmation names the concrete operation: its primary
@@ -412,7 +419,7 @@ struct AppsView: View {
                 // with what the removal consists of.
                 OperationPanel(controller: controller,
                                showsPreviewItems: true,
-                               confirmNote: l10n.string("apps.confirmNote"),
+                               confirmNote: confirmNote,
                                // The composition carries the removal total
                                // too (round-7 R7-1): what the Trash receives
                                // is the app plus its leftovers, as one sum.
@@ -452,6 +459,18 @@ struct AppsView: View {
         .padding(.horizontal, 10)
         .padding(.vertical, 8)
         .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
+    }
+
+    /// The confirmation warning: the shared removal note plus, when some
+    /// objects need admin rights, the line naming that (the apply opens the
+    /// system sudo dialog for exactly those objects).
+    private var confirmNote: String {
+        var lines = [l10n.string("apps.confirmNote")]
+        if !apps.adminRequiredPaths.isEmpty {
+            lines.append(l10n.string("apps.confirmNeedsAdmin",
+                                     [apps.adminRequiredPaths.count]))
+        }
+        return lines.joined(separator: "\n")
     }
 
     private func warningRow(_ text: String) -> some View {

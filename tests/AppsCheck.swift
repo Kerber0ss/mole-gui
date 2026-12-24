@@ -72,6 +72,15 @@ struct AppsCheck {
             try await checkPerItemRunningGate(resourcePath: resourcePath)
         }
         try await labeled("real trash move") { try await checkRealTrashMove(resourcePath: resourcePath) }
+        try await labeled("admin rights preview") {
+            try await checkAdminRightsPreview(resourcePath: resourcePath)
+        }
+        try await labeled("admin rights apply") {
+            try await checkAdminRightsApply(resourcePath: resourcePath)
+        }
+        try await labeled("admin rights refusal") {
+            try await checkAdminRightsRefusal(resourcePath: resourcePath)
+        }
         try await labeled("localization") { try checkLocalizationTables(resourcePath: resourcePath) }
         if live {
             try await labeled("live list") { try await checkLiveList() }
@@ -1169,6 +1178,257 @@ struct AppsCheck {
             trash.appendingPathComponent("Mole Apps Check \(unique).app"))
         try? FileManager.default.removeItem(at:
             trash.appendingPathComponent("mole-apps-cache-\(unique)"))
+    }
+
+    /// B1: an object the user cannot write (the fixture's 000-mode file
+    /// stands for a root-owned container) is measured as needing admin
+    /// rights at preview time and named before the apply.
+    @MainActor
+    private static func checkAdminRightsPreview(resourcePath: String) async throws {
+        let fixture = try Fixture(name: "apps-admin-preview")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let unique = UUID().uuidString
+        let appDir = fixture.directory
+            .appendingPathComponent("Mole Admin Preview \(unique).app", isDirectory: true)
+        try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
+        let locked = home.appendingPathComponent("Library/Caches/locked-\(unique).txt")
+        try FileManager.default.createDirectory(at: locked.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try "payload".write(to: locked, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000],
+                                               ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644],
+                                                        ofItemAtPath: locked.path) }
+
+        let script = try fixture.script(named: "mo-admin-preview", body: """
+            if [ "$1" = "uninstall" ] && [ "$2" = "--list" ]; then
+                printf '%s' '[{"name":"Mole Admin Preview","source":"App",
+                "uninstall_name":"Mole Admin Preview","path":"\(appDir.path)","size":"139KB"}]'
+                exit 0
+            fi
+            [ "$2" = "--dry-run" ] || exit 2
+            printf '◎ Mole Admin Preview · 143KB\\n'
+            printf '  ✓ \(appDir.path) · 139KB\\n'
+            printf '  ✓ ~/Library/Caches/locked-\(unique).txt · 4KB\\n'
+            printf 'Dry run complete\\n'
+            """)
+        let history = HistoryModel(path: fixture.directory
+            .appendingPathComponent("history.sqlite3").path)
+        let model = AppsModel(history: history)
+        let englishTable = L10n.table(language: "en", resourcePath: resourcePath)
+        model.setLocalization(L10n(languageIdentifier: "en", table: englishTable))
+        await model.load(executableOverride: script, homeOverride: home.path)
+        let entry = try require(model.apps.first, "the catalog lists the app")
+        model.select(entry)
+        let controller = try require(model.controller)
+        await controller.load()
+        guard case .previewReady = controller.phase else {
+            throw CheckFailure(description: "Expected a ready preview, got \(controller.phase)")
+        }
+
+        try require(model.adminRequiredPaths == [locked.path],
+                    "the unwritable object is measured as needing admin: \(model.adminRequiredPaths)")
+        // The confirmation wording exists in both tables and carries the count.
+        let neededNote = try require(englishTable["apps.confirmNeedsAdmin"],
+                                     "the EN table covers the confirmation key")
+        try require(neededNote.contains("%d"), "the confirmation line carries the count")
+        let notice = try require(englishTable["apps.adminNotice"],
+                                 "the EN table covers the notice key")
+        try require(notice.contains("%d"), "the notice line carries the count")
+        try require(String(format: notice, 1).contains("1"),
+                    "the notice renders the count")
+    }
+
+    /// B1: the admin-needed object moves through the privileged pty session —
+    /// the stub `sudo` on the session path proves it — while the ordinary
+    /// objects keep the plain Trash move. The report counts the move and the
+    /// object lands in the home Trash.
+    @MainActor
+    private static func checkAdminRightsApply(resourcePath: String) async throws {
+        let fixture = try Fixture(name: "apps-admin-apply")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let unique = UUID().uuidString
+        let appDir = fixture.directory
+            .appendingPathComponent("Mole Admin Apply \(unique).app", isDirectory: true)
+        try FileManager.default.createDirectory(at: appDir, withIntermediateDirectories: true)
+        let locked = home.appendingPathComponent("Library/Caches/locked-apply-\(unique).txt")
+        try FileManager.default.createDirectory(at: locked.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try "payload".write(to: locked, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000],
+                                               ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644],
+                                                        ofItemAtPath: locked.path) }
+        let sudoMarker = fixture.directory.appendingPathComponent("sudo-invoked")
+        _ = try fixture.script(named: "sudo", body: """
+            printf '%s' "$*" > "\(sudoMarker.path)"
+            exit 0
+            """)
+        let script = try fixture.script(named: "mo-admin-apply", body: """
+            if [ "$1" = "uninstall" ] && [ "$2" = "--list" ]; then
+                printf '%s' '[{"name":"Mole Admin Apply","source":"App",
+                "uninstall_name":"Mole Admin Apply","path":"\(appDir.path)","size":"139KB"}]'
+                exit 0
+            fi
+            [ "$2" = "--dry-run" ] || exit 2
+            printf '◎ Mole Admin Apply · 143KB\\n'
+            printf '  ✓ \(appDir.path) · 139KB\\n'
+            printf '  ✓ ~/Library/Caches/locked-apply-\(unique).txt · 4KB\\n'
+            printf 'Dry run complete\\n'
+            """)
+        let history = HistoryModel(path: fixture.directory
+            .appendingPathComponent("history.sqlite3").path)
+        let model = AppsModel(history: history)
+        model.setLocalization(L10n(languageIdentifier: "en",
+                                   table: L10n.table(language: "en",
+                                                     resourcePath: resourcePath)))
+        await model.load(executableOverride: script, homeOverride: home.path)
+        let entry = try require(model.apps.first, "the catalog lists the app")
+        model.select(entry)
+        let controller = try require(model.controller)
+        await controller.load()
+        guard case .previewReady = controller.phase else {
+            throw CheckFailure(description: "Expected a ready preview, got \(controller.phase)")
+        }
+        try require(model.adminRequiredPaths.count == 1,
+                    "one object needs admin: \(model.adminRequiredPaths)")
+
+        let markerBefore = FileManager.default.fileExists(atPath: sudoMarker.path)
+        try require(!markerBefore, "no sudo before the apply")
+        let previousPath = ProcessInfo.processInfo.environment["MOLE_GUI_SESSION_PATH"]
+        setenv("MOLE_GUI_SESSION_PATH", fixture.directory.path, 1)
+        defer {
+            if let previousPath {
+                setenv("MOLE_GUI_SESSION_PATH", previousPath, 1)
+            } else {
+                unsetenv("MOLE_GUI_SESSION_PATH")
+            }
+        }
+        controller.requestConfirmation()
+        controller.applyConfirmed()
+        let report = try await wait(upTo: deadline(15)) { () -> OperationReport? in
+            switch controller.phase {
+            case .completed(let report), .cancelled(let report),
+                 .failedAfterChanges(let report, _):
+                return report
+            default:
+                return nil
+            }
+        }
+        try require(try String(contentsOf: sudoMarker, encoding: .utf8) == "-v",
+                    "the admin batch authenticated with sudo -v")
+        try require(report.applied.contains("locked-apply-\(unique).txt"),
+                    "the admin object is reported applied: applied=\(report.applied) skipped=\(report.skipped) failures=\(report.failures)")
+        try require(report.applied.contains("Mole Admin Apply \(unique).app"),
+                    "the ordinary object still moves on the plain path: \(report.applied)")
+        try require(!FileManager.default.fileExists(atPath: locked.path),
+                    "the admin object left its location")
+        let trashed = home.appendingPathComponent(".Trash/locked-apply-\(unique).txt")
+        try require(FileManager.default.fileExists(atPath: trashed.path),
+                    "the admin object landed in the home Trash")
+
+        let record = try await wait(upTo: deadline(5)) {
+            history.refresh()
+            return history.records.first { $0.status == "applied" }
+        }
+        try require(record.appliedCount == 2,
+                    "recorded applied count: \(record.appliedCount)")
+
+        // Remove only this check's own fixtures from the Trash.
+        try? FileManager.default.removeItem(at: trashed)
+        try? FileManager.default.removeItem(at: FileManager.default
+            .homeDirectoryForCurrentUser
+            .appendingPathComponent(".Trash/Mole Admin Apply \(unique).app"))
+    }
+
+    /// B1: a refused sudo dialog leaves the object in place and the report
+    /// marks it skipped with the localized admin reason — no generic failure,
+    /// no silent loss.
+    @MainActor
+    private static func checkAdminRightsRefusal(resourcePath: String) async throws {
+        let fixture = try Fixture(name: "apps-admin-refusal")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let unique = UUID().uuidString
+        let locked = home.appendingPathComponent("Library/Caches/locked-refusal-\(unique).txt")
+        try FileManager.default.createDirectory(at: locked.deletingLastPathComponent(),
+                                                withIntermediateDirectories: true)
+        try "payload".write(to: locked, atomically: true, encoding: .utf8)
+        try FileManager.default.setAttributes([.posixPermissions: 0o000],
+                                               ofItemAtPath: locked.path)
+        defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644],
+                                                        ofItemAtPath: locked.path) }
+        let sudoMarker = fixture.directory.appendingPathComponent("sudo-attempted")
+        _ = try fixture.script(named: "sudo", body: """
+            printf invoked > "\(sudoMarker.path)"
+            printf 'Sorry, try again.\\n' >&2
+            exit 1
+            """)
+        let script = try fixture.script(named: "mo-admin-refusal", body: """
+            if [ "$1" = "uninstall" ] && [ "$2" = "--list" ]; then
+                printf '%s' '[{"name":"Mole Admin Refusal","source":"App",
+                "uninstall_name":"Mole Admin Refusal","path":"\(locked.path)","size":"4KB"}]'
+                exit 0
+            fi
+            [ "$2" = "--dry-run" ] || exit 2
+            printf '◎ Mole Admin Refusal · 4KB\\n'
+            printf '  ✓ \(locked.path) · 4KB\\n'
+            printf 'Dry run complete\\n'
+            """)
+        let history = HistoryModel(path: fixture.directory
+            .appendingPathComponent("history.sqlite3").path)
+        let model = AppsModel(history: history)
+        let englishTable = L10n.table(language: "en", resourcePath: resourcePath)
+        model.setLocalization(L10n(languageIdentifier: "en", table: englishTable))
+        await model.load(executableOverride: script, homeOverride: home.path)
+        let entry = try require(model.apps.first, "the catalog lists the app")
+        model.select(entry)
+        let controller = try require(model.controller)
+        await controller.load()
+        guard case .previewReady = controller.phase else {
+            throw CheckFailure(description: "Expected a ready preview, got \(controller.phase)")
+        }
+        try require(model.adminRequiredPaths == [locked.path],
+                    "the object needs admin: \(model.adminRequiredPaths)")
+
+        let previousPath = ProcessInfo.processInfo.environment["MOLE_GUI_SESSION_PATH"]
+        setenv("MOLE_GUI_SESSION_PATH", fixture.directory.path, 1)
+        defer {
+            if let previousPath {
+                setenv("MOLE_GUI_SESSION_PATH", previousPath, 1)
+            } else {
+                unsetenv("MOLE_GUI_SESSION_PATH")
+            }
+        }
+        controller.requestConfirmation()
+        controller.applyConfirmed()
+        let report = try await wait(upTo: deadline(15)) { () -> OperationReport? in
+            switch controller.phase {
+            case .completed(let report), .cancelled(let report),
+                 .failedAfterChanges(let report, _):
+                return report
+            default:
+                return nil
+            }
+        }
+        try require(FileManager.default.fileExists(atPath: sudoMarker.path),
+                    "the session attempted the authentication")
+        let reason = try require(englishTable["apps.skip.adminRequired"],
+                                 "the EN table covers the admin reason")
+        try require(report.skipped.contains { $0.contains(reason) },
+                    "the refusal is a skip with its reason: \(report.skipped)")
+        try require(report.failures.isEmpty, "a refusal is not a filesystem failure")
+        try require(FileManager.default.fileExists(atPath: locked.path),
+                    "the refused object stays in place")
+        let record = try await wait(upTo: deadline(5)) {
+            history.refresh()
+            return history.records.first { $0.status == "applied" }
+        }
+        try require(record.skippedCount == 1,
+                    "recorded skipped count: \(record.skippedCount)")
+        try require(record.appliedCount == 0, "nothing was applied")
     }
 
     // MARK: Live (opt-in)
