@@ -1,197 +1,205 @@
 # Mole GUI
 
-Нативная графическая оболочка для [Mole](https://mole.fit/) — CLI для очистки и
-обслуживания macOS. Приложение запускает установленный через Homebrew `mo`,
-показывает его данные в нативном интерфейсе и запрашивает явное подтверждение
-перед каждым изменяющим действием.
+A native graphical shell for Mole — the macOS clean-up
+and maintenance CLI. The app runs the Homebrew-installed `mo`, shows its data
+in a native interface, and asks for explicit confirmation before every
+changing action.
 
-[English version](README.en.md)
+[Русская версия](README.ru.md)
 
-## Что это
+## What this is
 
-Mole GUI — окно и меню-бар поверх Mole CLI: пять разделов (Clean, Apps,
-Optimize, Analyze, Status), локальная история операций и настройки. SwiftUI,
-Liquid Glass, SF Symbols; светлая и тёмная темы; русский и английский
-интерфейс. Данные обрабатываются локально: GUI только запускает `mo` и
-разбирает его вывод — сети и телеметрии у самого приложения нет.
+Mole GUI is a window and a menu-bar item on top of the Mole CLI: five
+sections (Clean, Apps, Optimize, Analyze, Status), a local operation history
+and settings. SwiftUI, Liquid Glass, SF Symbols; light and dark themes;
+Russian and English interfaces. Data stays local: the GUI only runs `mo` and
+parses its output — the app itself has no network or telemetry.
 
-Удаление в разделах Apps и Analyze — только через Корзину (восстановление
-через Finder). Clean применяет сам `mo clean` — безвозвратно (см.
-«Безопасность»).
+Removal in the Apps and Analyze sections goes to the Trash only (restore via
+Finder). Clean applies `mo clean` itself — irreversibly (see "Safety").
 
-## Требования
+## Requirements
 
-- macOS 27.0 или новее.
-- Apple Silicon (arm64): сборка и запуск только на arm64.
-- [Homebrew](https://brew.sh) и Mole CLI 1.77 или новее.
-- Для сборки: Command Line Tools (`xcrun --show-sdk-path` должен работать) и
-  Rust/Cargo (например, `brew install rust`). Xcode-проект не нужен: сборка
-  идёт через `cargo` и `xcrun swiftc`.
+- macOS 27.0 or newer.
+- Apple Silicon (arm64): building and running on arm64 only.
+- [Homebrew](https://brew.sh) and Mole CLI 1.77 or newer (tested with
+  1.77.0 and 1.78.0).
+- For building: Command Line Tools (`xcrun --show-sdk-path` must work) and
+  Rust/Cargo (for example, `brew install rust`). No Xcode project is needed:
+  the build goes through `cargo` and `xcrun swiftc`.
 
-## Установка Mole
+## Installing Mole
 
 ```sh
 brew install mole
-mo --version    # например: Mole version 1.77.0
+mo --version    # for example: Mole version 1.78.0
 ```
 
-Приложение ищет `mo` по стандартным путям Homebrew: `/opt/homebrew/bin/mo` и
-`/usr/local/bin/mo`. Если Mole не найден, разделы показывают «Mole CLI не
-найден на этом Mac», а статус проверки виден в «Настройках»; инструкции по
-установке — в этом разделе.
+The app looks for `mo` at the standard Homebrew paths: `/opt/homebrew/bin/mo`
+and `/usr/local/bin/mo`. When Mole is not found, the sections show "Mole CLI
+was not found on this Mac" and the probe status is visible in Settings; the
+installation instructions are in this section.
 
-GUI принимает любую непустую версию CLI: совместимое обновление Mole не
-требует пересборки. Если формат вывода изменится, операция покажет ошибку с
-текстом CLI.
+The GUI accepts any non-empty CLI version: a compatible Mole update does not
+require rebuilding. If the output format changes, the operation shows an
+error carrying the CLI's text.
 
-- `mo optimize` зависит от `bc`; если CLI об этом попросит — `brew install bc`.
-- Обновления Mole из GUI нет: `brew upgrade mole` или `mo update` в терминале.
+- `mo optimize` depends on `bc`; if the CLI asks for it — `brew install bc`.
+- There is no Mole update from the GUI: `brew upgrade mole` or `mo update` in
+  a terminal.
 
-## Сборка
+## Building
 
-Из корня репозитория в arm64-терминале:
+From the repository root in an arm64 terminal:
 
 ```sh
-./scripts/build.sh              # отладочная сборка → build/Mole GUI.app
-./scripts/build.sh --check      # + проверки моста Swift–Rust и моделей
-./scripts/release.sh            # релиз → build/release/Mole GUI.app
+./scripts/build.sh              # debug build → build/Mole GUI.app
+./scripts/build.sh --check      # + Swift–Rust bridge and model checks
+./scripts/release.sh            # release → build/release/Mole GUI.app
                                 #   + build/release/Mole-GUI-<version>.dmg
-./scripts/release.sh --check    # smoke: сборка, подпись, структура; без DMG
-./scripts/release.sh --skip-dmg # сборка и подпись без DMG
+./scripts/release.sh --check    # smoke: build, signature, structure; no DMG
+./scripts/release.sh --skip-dmg # build and sign, no DMG
 ```
 
-- Обе сборки работают на Command Line Tools (без Xcode-проекта) и подписываются
+- Both builds run on Command Line Tools (no Xcode project) and are signed
   ad-hoc (`codesign --sign -`).
-- Релизная сборка отличается от отладочной: оптимизация `-O`, стрип
-  debug-символов, вывод в `build/release/`, образ
-  `build/release/Mole-GUI-<version>.dmg` с приложением и ссылкой на
-  Applications. Версия в имени образа — из `CFBundleShortVersionString` в
-  `MoleGUI/App/Info.plist`.
-- Скрипты идемпотентны; релизный не трогает `build/Mole GUI.app` обычной
-  сборки.
-- Иконка входит в бандл (`MoleGUI/Resources/AppIcon.icns`, `CFBundleIconFile`);
-  она генерируется скриптом `scripts/make-icon.swift` (мотив `gauge`, флаг
-  `--install`), так что пересобирается без внешних ассетов.
+- The release build differs from the debug one: `-O` optimization, debug
+  symbols stripped, output under `build/release/`, and the image
+  `build/release/Mole-GUI-<version>.dmg` with the app and an Applications
+  symlink. The version in the image name comes from
+  `CFBundleShortVersionString` in `MoleGUI/App/Info.plist`.
+- The scripts are idempotent; the release one never touches
+  `build/Mole GUI.app` from the regular build.
+- The bundle carries its icon (`MoleGUI/Resources/AppIcon.icns`,
+  `CFBundleIconFile`). It is generated by `scripts/make-icon.swift` (motif
+  `gauge`, `--install`), so it rebuilds without external assets.
 
-## Установка из DMG и Gatekeeper
+## Installing from the DMG and Gatekeeper
 
-1. Откройте образ `Mole-GUI-<version>.dmg`.
-2. Перетащите **Mole GUI** в папку **Applications**.
+1. Open the `Mole-GUI-<version>.dmg` image.
+2. Drag **Mole GUI** into **Applications**.
 
-Подпись — ad-hoc: Developer ID и нотариального заверения нет. При первом
-запуске Gatekeeper может отклонить приложение («не удаётся проверить
-разработчика»; `spctl --assess` такой сборкой отвергает — это ожидаемо).
-Решение: правый клик по приложению → **Открыть**, либо «Системные настройки →
-Конфиденциальность и безопасность → Открыть всё равно».
+The signature is ad-hoc: there is no Developer ID and no notarization. On the
+first launch Gatekeeper may reject the app ("cannot be verified";
+`spctl --assess` rejects such a build — that is expected). Fix: right-click
+the app → **Open**, or "System Settings → Privacy & Security → Open Anyway".
 
-## Разрешения
+## Permissions
 
-- **Полный доступ к диску (Full Disk Access)** — для раздела Analyze:
-  «Системные настройки → Конфиденциальность и безопасность → Полный доступ к
-  диску» → добавьте Mole GUI. Без него часть каталогов остаётся недоступной и
-  показывает подсказку о Full Disk Access.
-- **Admin-права** — для системных кэшей Clean. Их запрашивает штатный системный
-  диалог (Touch ID или пароль): `sudo -v` в том же pty-сеансе, где затем идёт
-  `mo clean`. Пароль не проходит через argv, env и stdin приложения, не
-  попадает в логи или Keychain и нигде не хранится.
-- В Optimize пароль запрашивает сам Mole своим диалогом; при отказе sudo-задачи
-  пропускаются с пометкой, а не падают.
+- **Full Disk Access** — for the Analyze section: "System Settings → Privacy
+  & Security → Full Disk Access" → add Mole GUI. Without it some folders stay
+  unavailable and show the Full Disk Access hint.
+- **Admin rights** — for system caches in Clean. They are requested by the
+  standard system dialog (Touch ID or password): `sudo -v` in the same pty
+  session where `mo clean` then runs. The password never passes through argv,
+  env or the app's stdin, never reaches the logs or the Keychain, and is
+  stored nowhere.
+- In Optimize the password is requested by Mole's own dialog; on refusal the
+  sudo tasks are skipped with a note instead of failing.
 
-## Разделы
+## Sections
 
-- **Clean** — предпросмотр `mo clean --dry-run`: категории, пути, размеры и
-  итог; редактор whitelist (защищаемые пути из `~/.config/mole/whitelist`);
-  применение — один вызов `mo clean` (безвозвратный).
-- **Apps** — каталог `mo uninstall --list`: иконки, поиск по имени и bundle
-  id, сортировка по имени и размеру, отметки Homebrew/Running/System;
-  удаление — только в Корзину; Homebrew Cask — только предпросмотр.
-- **Optimize** — `mo optimize --dry-run` и применение одним вызовом CLI;
-  отчёт по задачам: выполнено, пропущено, неудачно.
-- **Analyze** — карта диска (treemap) по `mo analyze --json`: вложенные
-  каталоги, крупнейшие файлы, Show in Finder и Quick Look, перенос выбранного
-  в Корзину с повторной проверкой.
-- **Status** — CPU, RAM, swap, диск, сеть, батарея, процессы и доступные
-  температуры; меню-бар с теми же метриками, quick scan (`mo clean --dry-run`,
-  без применения), переключатель Dock, автозапуск (по умолчанию выключен) и
-  работа при закрытом окне.
-- **История** — локальные отчёты операций (SQLite) и журнал Mole
+- **Clean** — the `mo clean --dry-run` preview: categories, paths, sizes and
+  the total; a whitelist editor (protected paths from
+  `~/.config/mole/whitelist`); per-row checkbox (exclude from this run) and
+  shield (permanent whitelist); the running apply shows live progress —
+  the CLI's own per-item counters on the admin path and the vanished plan
+  objects on the user-level path. Applying runs a single `mo clean` call
+  (irreversible).
+- **Apps** — the `mo uninstall --list` catalog: icons, search by name and
+  bundle id, sorting by name and size, Homebrew/Running/System marks; removal
+  goes to the Trash only; Homebrew Casks are preview-only.
+- **Optimize** — `mo optimize --dry-run` and applying through a single CLI
+  call; a per-task report: applied, skipped, failed.
+- **Analyze** — a disk map (treemap) from `mo analyze --json`: nested
+  folders, largest files, Show in Finder and Quick Look, moving a selection
+  to the Trash with a re-check.
+- **Status** — CPU, RAM, swap, disk, network, battery, processes and
+  available temperatures; the menu bar carries the same metrics, a quick scan
+  (`mo clean --dry-run`, capture only), a Dock toggle, login item (off by
+  default) and it keeps working with the window closed.
+- **History** — local operation reports (SQLite) and the Mole log
   (`mo history --json`).
-- **Настройки** — язык (System/EN/RU), тема (System/Light/Dark), интервал
-  опроса, набор метрик, статус Mole CLI.
+- **Settings** — language (System/EN/RU), theme (System/Light/Dark), polling
+  interval, metric set, Mole CLI status.
 
-## Безопасность
+## Safety
 
-- По умолчанию только предпросмотр (dry-run). Каждое изменяющее действие
-  требует явного подтверждения с объёмом и последствиями; отмена подтверждения
-  ничего не меняет.
-- **Apps и Analyze**: единственное удаление — Корзина
-  (`FileManager.trashItem`); перед переносом объект перепроверяется (путь, тип,
-  identity, защищённые каталоги, симлинк). Восстановление — через Finder.
-- **Clean**: применяет сам `mo clean` — безвозвратное `rm -rf`, возможна
-  категория «Trash» (опорожнение `~/.Trash`), отката нет. GUI не дублирует
-  удаление и не обещает восстановление; единственная защита путей — whitelist
-  Mole.
-- Отмена или таймаут во время выполнения дают честный статус `partial` с тем,
-  что успело пройти; отмена не гарантирует откат.
-- CLI запускается argv-массивом без командной строки оболочки; тесты не
-  запускают реальный `mo clean` без `--dry-run`.
+- Preview-only (dry-run) by default. Every changing action requires explicit
+  confirmation with its volume and consequences; cancelling the confirmation
+  changes nothing.
+- **Apps and Analyze**: the only removal path is the Trash
+  (`FileManager.trashItem`); before the move each object is re-checked (path,
+  type, identity, protected folders, symlinks). Restore via Finder.
+- **Clean**: `mo clean` itself applies — irreversible `rm -rf`, the "Trash"
+  category may empty `~/.Trash`, and there is no undo. The GUI does not
+  duplicate the removal and does not promise recovery; the only path
+  protection is Mole's whitelist.
+- Cancellation or a timeout during a run gives an honest `partial` status
+  with whatever completed; cancelling does not guarantee a rollback.
+- The CLI runs through an argv array without a shell command line; the tests
+  never run the real `mo clean` without `--dry-run`.
 
-## Гейт реального apply (Clean)
+## The real apply gate (Clean)
 
-Решение владельца 2026-12-24: приложение — рабочий инструмент, Clean.Apply
-доступен.
+Owner decision 2026-12-24: the app is a working tool, Clean.Apply is
+available.
 
-- Cargo-фича `destructive-clean` — компилируется в релизную сборку
-  (`scripts/release.sh`) и в `build.sh --apply-gate`; обычная dev-сборка
-  `scripts/build.sh` её не содержит, и там кнопка Apply заблокирована.
-- `MOLE_GUI_CLEAN_APPLY=0` (или `false`) — runtime kill switch: выключает
-  Apply в собранной с фичей версии. Включить apply без фичи env-значением
-  нельзя.
+- the Cargo feature `destructive-clean` — compiled into the release build
+  (`scripts/release.sh`) and into `build.sh --apply-gate`; the regular dev
+  build `scripts/build.sh` does not carry it, and Apply stays unavailable
+  there;
+- `MOLE_GUI_CLEAN_APPLY=0` (or `false`) — a runtime kill switch that
+  disables Apply in a build that carries the feature. An env value can never
+  enable an apply the build refuses.
 
-Перед применением интерфейс показывает безвозвратность (`rm -rf`, возможная
-очистка `~/.Trash`, отсутствие отката), scope и исключения whitelist;
-применение — один вызов `mo clean` после явного подтверждения. Правило для
-разработки/тестов: `mo clean` в терминале — только с `--dry-run`.
+Before applying, the interface shows the irreversibility (`rm -rf`, a
+possible `~/.Trash` emptying, no undo), the scope and the whitelist
+exclusions; the apply is one `mo clean` call after an explicit
+confirmation. Development/test rule: `mo clean` in a terminal — only with
+`--dry-run`.
 
-## Известные ограничения
+## Known limitations
 
-- **Clean: нет выбора файлов и категорий.** CLI 1.77 отклоняет `--select`,
-  `--categories` и `--exclude`; выбор ограничен scope (admin / user-level) и
-  whitelist.
-- **Clean: preview может разойтись с apply.** При применении CLI пересканирует
-  заново, поэтому состав удалённого может немного отличаться от показанного.
-- **`mo clean --external` не поддержан** (очистка внешнего тома).
-- **Homebrew Cask в Apps — только предпросмотр**: его apply идёт через
-  `brew uninstall --cask`, минуя Корзину.
-- **Apps: запущенное приложение не переносится** (закройте его сами); ревью
-  личных данных (`--with-data`/`--keep-data`) не воспроизведено.
-- **Нет Developer ID и нотариата** — предупреждение Gatekeeper при первом
-  запуске.
-- **Нет обновления CLI из GUI** — `brew upgrade mole` или `mo update` в
-  терминале.
-- Температуры CPU/GPU могут показываться как «недоступно» (на части машин
-  сенсоры сообщают 0).
-- `mo history` в GUI: limit фиксирован (20), неизвестные записи показываются
-  компактным JSON.
-- UI-тестового таргета нет (сборка на Command Line Tools): рендер тем,
-  сон/пробуждение и живой apply проверяются вручную.
+- **Clean: no per-file or per-category selection.** Mole rejects
+  `--select`, `--categories` and `--exclude`; the choice is limited to the
+  scope (admin / user-level), the whitelist and the per-run exclusions
+  (a temporary marked whitelist block).
+- **Clean: the preview may diverge from the apply.** The CLI rescans when
+  applying, so the removed set may differ slightly from what was shown.
+- **`mo clean --external` is not supported** (cleaning an external volume).
+- **Homebrew Casks in Apps are preview-only**: their apply goes through
+  `brew uninstall --cask`, bypassing the Trash.
+- **Apps: a running application is not moved** (close it yourself); the
+  personal-data review (`--with-data`/`--keep-data`) is not reproduced.
+- **No Developer ID and no notarization** — the Gatekeeper warning on first
+  launch.
+- **No CLI update from the GUI** — `brew upgrade mole` or `mo update` in a
+  terminal.
+- CPU/GPU temperatures may show as "unavailable" (on some machines the
+  sensors report 0).
+- `mo history` in the GUI: the limit is fixed (20) and unknown records are
+  shown as compact JSON.
+- There is no UI-test target (Command Line Tools build): theme rendering,
+  sleep/wake and the live apply are checked manually.
 
-## История и данные
+## History and data
 
-- Локальная история операций — SQLite:
-  `~/Library/Application Support/Mole GUI/history.sqlite3`. Записи
-  preview/applied/cancelled/failed/partial по разделам clean, apps и
-  optimize; очистка — только после подтверждения.
-- Данные Mole: `~/.config/mole/` — `whitelist` (Clean), `whitelist_optimize`
-  (Optimize), `clean-list.txt` (экспорт целей dry-run Clean; обновляется и во
-  время dry-run). Журнал Mole: `~/Library/Logs/mole/` — источник `mo history`.
-- Настройки интерфейса — UserDefaults.
-- Все данные остаются на машине: GUI ничего не отправляет, кроме вызовов CLI.
+- The local operation history is SQLite:
+  `~/Library/Application Support/Mole GUI/history.sqlite3`. Records are
+  preview/applied/cancelled/failed/partial for the clean, apps and optimize
+  sections; clearing happens only after confirmation.
+- Mole's data: `~/.config/mole/` — `whitelist` (Clean), `whitelist_optimize`
+  (Optimize), `clean-list.txt` (the dry-run Clean target export; it is
+  refreshed even during dry-runs). Mole's log: `~/Library/Logs/mole/` — the
+  source of `mo history`.
+- Interface settings live in UserDefaults.
+- All data stays on the machine: the GUI sends nothing anywhere except through
+  CLI invocations.
 
-## Лицензия и атрибуция
+## License and attribution
 
-- **Mole CLI** — [mole.fit](https://mole.fit), лицензия GPL-3.0-or-later
-  (формула `mole` в homebrew-core). Mole GUI — независимая графическая
-  оболочка: использует установленный `mo` как дочерний процесс и кода Mole не
-  содержит.
-- Лицензия кода Mole GUI в репозитории пока не объявлена (файла LICENSE нет).
+- **Mole CLI** — mole, GPL-3.0-or-later (the `mole`
+  formula in homebrew-core). Mole GUI is an independent graphical shell: it
+  uses the installed `mo` as a child process and contains no Mole code.
+- The Mole GUI code is MIT-licensed (see `LICENSE`).

@@ -1,3 +1,6 @@
 /build/
 /core/target/
 .DS_Store
+docs/ui-screenshots/
+.agents/
+skills-lock.json

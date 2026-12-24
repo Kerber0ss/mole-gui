@@ -95,7 +95,7 @@
 Детаченная цепочка (nohup, переживает таймаут шелла):
 
 ```
-zsh -c 'cd "/Users/miroslavbibik/AI/mole gui" && export M1_TARGET=AppCleaner \
+zsh -c 'cd "/Users/example/mole-gui" && export M1_TARGET=AppCleaner \
   && { python3 build/m1_stage.py A; for i in 1 2 3 4 5; do python3 build/m1_stage.py L2 $i; done; \
       python3 build/r7_sum.py; python3 build/r7_panel.py; python3 build/r7_dark.py; } \
   > build/r6-r7-live3.log 2>&1' &
@@ -127,7 +127,7 @@ r7_dark (кадр I4) — проверить в `build/r6-r7-live3.log` при �
 ## Точный способ возобновления
 
 ```bash
-cd "/Users/miroslavbibik/AI/mole gui"
+cd "/Users/example/mole-gui"
 cat build/r6-r7-live3.log                      # что уже закрылось
 # инстанс приложения (любой свежий старт подходит — этапы сами грузят каталог):
 open "build/Mole GUI.app"; sleep 5
