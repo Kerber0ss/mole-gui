@@ -170,8 +170,8 @@ struct CleanView: View {
     /// from scratch, which the note itself states.
     private var confirmNote: String {
         var lines = [l10n.string("clean.confirmNote")]
-        if let preview = clean.preview {
-            lines.append(scopeText(preview.systemPreviewIncluded))
+        if clean.preview != nil {
+            lines.append(scopeText(clean.systemScopeActive))
         }
         if !clean.applyExclusions.isEmpty {
             lines.append(l10n.string("clean.confirmExcluded"))
@@ -247,9 +247,13 @@ struct CleanView: View {
                     // pop-up holds mutually exclusive options and shows the
                     // current value): the lock icon and the active value sit
                     // in the line they describe (§5.1), the privileged option
-                    // runs macOS's own sudo dialog. The option stays disabled
-                    // off a ready preview — the confirmation and the apply
-                    // keep their workflow.
+                    // runs macOS's own sudo dialog. The value is the model's
+                    // resolved scope (`systemScopeActive`), set only by a
+                    // successful preview — the pop-up never keeps a view-local
+                    // selection of its own. The option stays disabled off a
+                    // ready preview — the confirmation and the apply keep
+                    // their workflow.
+                    let admin = clean.systemScopeActive
                     Menu {
                         Button {
                             Task { await clean.load() }
@@ -257,22 +261,19 @@ struct CleanView: View {
                             Label(l10n.string("clean.scopeValue"),
                                   systemImage: "lock")
                         }
-                        .disabled(preview.systemPreviewIncluded)
+                        .disabled(admin)
                         Button {
                             Task { await clean.loadSystemPreview() }
                         } label: {
                             Label(l10n.string("clean.scopeOptionAdmin"),
                                   systemImage: "lock.open")
                         }
-                        .disabled(preview.systemPreviewIncluded
-                                  || !rescanEnabled)
+                        .disabled(admin || !rescanEnabled)
                     } label: {
                         HStack(spacing: 4) {
-                            Image(systemName: preview.systemPreviewIncluded
-                                  ? "lock.open" : "lock")
-                            Text(preview.systemPreviewIncluded
-                                 ? l10n.string("clean.scopeValueAdmin")
-                                 : l10n.string("clean.scopeValue"))
+                            Image(systemName: admin ? "lock.open" : "lock")
+                            Text(admin ? l10n.string("clean.scopeValueAdmin")
+                                       : l10n.string("clean.scopeValue"))
                         }
                         .font(.caption)
                         .foregroundStyle(.secondary)

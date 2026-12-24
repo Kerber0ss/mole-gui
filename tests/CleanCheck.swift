@@ -69,6 +69,9 @@ struct CleanCheck {
         try await labeled("privileged refusal is localized") {
             try await checkSystemPreviewRefusal(resourcePath: resourcePath)
         }
+        try await labeled("system scope selection") {
+            try await checkSystemScopeSelection(resourcePath: resourcePath)
+        }
         try await labeled("model grouping and flat preview") {
             try await checkModelGrouping(resourcePath: resourcePath)
         }
@@ -483,6 +486,59 @@ struct CleanCheck {
             }
         }
         return try await work()
+    }
+
+    /// The scope pop-up follows the model's resolved scope (B3): user-level
+    /// after an ordinary preview, admin after a successful privileged one,
+    /// and user-level again after the next ordinary preview. The apply scope
+    /// follows the same resolved preview.
+    @MainActor
+    private static func checkSystemScopeSelection(resourcePath: String) async throws {
+        let fixture = try Fixture(name: "scope-selection")
+        defer { fixture.cleanup() }
+        let home = try fixture.makeHome()
+        let cache = home.appendingPathComponent("Library/Caches/system").path
+        _ = try fixture.script(named: "sudo", body: "exit 0")
+        // A pty session's stdout is a tty; the plain preview's is a pipe.
+        // The stub prints the CLI's admin line only on a tty, like the CLI.
+        let mo = try fixture.script(named: "mo", body: """
+            mkdir -p "$HOME/.config/mole"
+            cat > "$HOME/.config/mole/clean-list.txt" <<'MOLE_LIST'
+            === System caches ===
+            \(cache)  # 2MB
+
+            MOLE_LIST
+            if [ -t 1 ]; then
+                printf '✓ Admin access available, system preview included\\n'
+            else
+                printf 'System caches need sudo\\n'
+            fi
+            """)
+        let history = HistoryModel(path: fixture.directory
+            .appendingPathComponent("history.sqlite3").path)
+        let model = CleanModel(history: history)
+        model.setLocalization(L10n(languageIdentifier: "en",
+                                   table: L10n.table(language: "en",
+                                                     resourcePath: resourcePath)))
+        await model.load(executableOverride: mo, homeOverride: home.path)
+        try require(model.scanState == .ready, "scan state: \(model.scanState)")
+        try require(!model.systemScopeActive,
+                    "an ordinary preview resolves to user-level")
+
+        try await withSessionPath(fixture.directory.path) {
+            await model.loadSystemPreview()
+        }
+        try require(model.scanState == .ready, "privileged scan state: \(model.scanState)")
+        try require(model.preview?.systemPreviewIncluded == true,
+                    "the preview reports the system section")
+        try require(model.systemScopeActive,
+                    "a successful privileged preview resolves to admin")
+        try require(CleanModel.applyRunsAdmin(for: model.preview),
+                    "the apply runs at the same scope")
+
+        await model.load()
+        try require(!model.systemScopeActive,
+                    "the next ordinary preview returns to user-level")
     }
 
     // MARK: Model

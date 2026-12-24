@@ -106,6 +106,12 @@ final class CleanModel: ObservableObject {
     /// and spends it — and apply is forbidden without one: a stale or spent
     /// token means a fresh preview is required.
     @Published private(set) var previewToken: String?
+    /// The scope of the last published preview: true when the privileged
+    /// (pty sudo) session reported the system section included. The scope
+    /// pop-up and the confirmation read this model value — the resolved
+    /// scope, not view-local state — and only a successful preview changes
+    /// it (a failed privileged attempt leaves the previous scope standing).
+    @Published private(set) var systemScopeActive = false
     /// The localized reason the last whitelist-editor change was refused (an
     /// invalid or duplicate pattern), or nil. The interface shows it under
     /// the editor's field.
@@ -383,6 +389,8 @@ final class CleanModel: ObservableObject {
 
         guard generation == self.generation else { throw CleanScanStale() }
         preview = data
+        // The scope the pop-up shows is the one this preview really runs at.
+        systemScopeActive = data.systemPreviewIncluded
         // The token of this very scan: the apply handler spends it through
         // the same scanner, and a later scan replaces it. A stale list
         // carries no token (the scanner issues none for it), so the model
