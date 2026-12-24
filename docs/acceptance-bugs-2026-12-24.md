@@ -135,6 +135,20 @@
   (`Cache — ~/Library/Caches/Cache`), уникальные подписи остаются короткими; чек
   `apps-check: duplicate report labels`.
 
+## Живой apply и прогресс (2026-12-24, этап 10)
+
+- Gate-сборка `./scripts/build.sh --apply-gate` с токенами проверена вручную владельцем.
+  Первый живой apply (admin) отменён на прогресс-баре; отчёт — `cancelled`, а с фиксом
+  частичных строк (`77298b5`) отмена цитирует уже напечатанные секции CLI.
+- User-level apply прошёл: «Удалено: 1 · Removed: 901.3MB · 49 items», «Пропущено:
+  System-level cleanup skipped, requires sudo».
+- По решению владельца release теперь компилирует `destructive-clean` (`b58b855`):
+  Apply работает из Finder после подтверждения; `MOLE_GUI_CLEAN_APPLY=0` — kill switch.
+  Установлено в `/Applications/Mole GUI.app`, DMG — `build/release/Mole-GUI-0.1.0.dmg`.
+- Прогресс apply: сначала pty-feed спиннера (`77298b5`), затем поправлен на опрос плана
+  (`3f63b86`) — user-level без pty не печатает спиннер; бар считает исчезнувшие объекты.
+- Тексты: кнопка «Удалить…», отчёт «Удалено» / «Removed».
+
 ## Точка старта новой сессии
 
 1. Прочитать по порядку: этот файл; `PLAN.md` (06.1, 09, 10); `docs/parity.md`
