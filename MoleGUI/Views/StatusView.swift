@@ -390,7 +390,12 @@ struct MetricCard: View {
                     .monospacedDigit()
             }
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
+        // Same height for every tile of the grid: a longer subtitle must not
+        // make one card taller than its neighbours (the ragged bottoms the
+        // owner flagged). The subtitle keeps two lines; anything beyond is
+        // truncated instead of stretching the row.
+        .frame(maxWidth: .infinity, minHeight: 100, maxHeight: 100,
+               alignment: .topLeading)
         .padding(10)
         // The shared content-card pattern: regular material, continuous
         // corners, 10–12pt radius band.
