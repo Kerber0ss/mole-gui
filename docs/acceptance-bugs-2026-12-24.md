@@ -38,7 +38,7 @@
   предупреждение до применения; после sudo-диалога объект удаляется; при отказе
   sudo — объект помечен как пропуск, отчёт честный.
 
-- Итог (2026-12-24): `4d434b4`. Preview измеряет объекты (владелец root, immutable-флаг, недоступный объект/родитель) вне главного актора; подтверждение и панель приложения называют число; apply уводит эти объекты одной pty-сессией `sudo -v` (скрипт постоянный, пути в argv, коллизия имён получает суффикс). Отказ sudo — пропуск с локализованной причиной. Чеки: `tests/AppsCheck.swift` (предупреждение, sudo-перенос через stub-pty, отказ), в Rust — `admin_trash_validates_paths`.
+- Итог (2026-12-24): `4d434b4`. Preview измеряет объекты (владелец root, immutable-флаг, недоступный объект/родитель) вне главного актора; подтверждение и панель приложения называют число; apply уводит эти объекты одной pty-сессией `sudo -v` (скрипт постоянный, пути в argv, коллизия имён получает суффикс). Отказ sudo — пропуск с локализованной причиной. Чеки: `tests/AppsCheck.swift` (предупреждение, sudo-перенос через stub-pty, отказ), в Rust — `admin_trash_validates_paths`. Живой GUI (root-владелец plist): `docs/ui-screenshots/apps-admin-notice.png` и `apps-admin-applied.png` — «Применено: 3», root-plist ушёл в Корзину.
 
 ## B2. Окно предпросмотра удаления: нет сортировки по размеру/дате (fixed, medium)
 
@@ -55,7 +55,7 @@
 - Приёмка: сортировка переключается и реально меняет порядок; состояние сохраняется
   в рамках экрана; тест в `tests/AppsCheck.swift`/`tests/CleanCheck.swift`.
 
-- Итог (2026-12-24): `7b54f62`. Picker «Имя/Размер/Дата» в панели удаления (Apps/Optimize) и в drilled-категории Clean; порядок детерминированный (крупнейшее/свежее первым, неизвестное в конец, ничьи по имени); выбор живёт с экраном (модель у Clean, holder у панели); mtime читается с файлов в фоне. Чек: `clean-check: item sorting`.
+- Итог (2026-12-24): `7b54f62`. Picker «Имя/Размер/Дата» в панели удаления (Apps/Optimize) и в drilled-категории Clean; порядок детерминированный (крупнейшее/свежее первым, неизвестное в конец, ничьи по имени); выбор живёт с экраном (модель у Clean, holder у панели); mtime читается с файлов в фоне. Чек: `clean-check: item sorting`. Живой GUI: переключение в Clean («Шаг 4» владельца) — порядок меняется, кадр не запрошен.
 
 ## B3. Clean: scope-попап не переключается на admin после sudo (fixed, medium)
 
@@ -84,7 +84,7 @@
 - Приёмка: drill-down → go up → back drill-down без вызова CLI (счётчик вызовов в
   тесте на stub-мо); Rescan всё равно пересканирует.
 
-- Итог (2026-12-24): `58917d6`. Кеш посещённых каталогов (результат, generation, время; лимит 64) в `AnalyzeModel`; возврат — без CLI, Rescan принудительный, Trash инвалидирует уровень и предков, `reset` очищает. Чек счётчик вызовов stub: `analyze-check: visited directory cache`.
+- Итог (2026-12-24): `58917d6`. Кеш посещённых каталогов (результат, generation, время; лимит 64) в `AnalyzeModel`; возврат — без CLI, Rescan принудительный, Trash инвалидирует уровень и предков, `reset` очищает. Чек счётчик вызовов stub: `analyze-check: visited directory cache`. Живой GUI: возврат назад мгновенный (подтверждено владельцем).
 
 ## B5. Clean: привилегированный preview падает («Сканирование очистки не завершилось.») (fixed, high)
 
@@ -107,7 +107,7 @@
   `tests/CleanCheck.swift` на stub-pty.
 
 - Корень найден: `run_pty_session_async` поллил `JoinHandle` дважды (`select!` + `await`) — паника «JoinHandle polled after completion» на каждом нормальном завершении, uniffi отдавал `UniffiInternalError.rustPanic`, Swift показывал generic.
-- Итог (2026-12-24): `a5658ee`. Handle awaited один раз; watcher только ставит флаг (копия receiver ловит позднюю отмену). Отказ sudo — `MoleError.Failed` с текстом сессии и `clean.error.failed`. Чеки: `clean-check: privileged preview on stub pty`, `privileged refusal is localized`; в Rust — `pty_session_async_completes_normally`.
+- Итог (2026-12-24): `a5658ee`. Handle awaited один раз; watcher только ставит флаг (копия receiver ловит позднюю отмену). Отказ sudo — `MoleError.Failed` с текстом сессии и `clean.error.failed`. Чеки: `clean-check: privileged preview on stub pty`, `privileged refusal is localized`; в Rust — `pty_session_async_completes_normally`. Живой GUI: `docs/ui-screenshots/clean-system-scope.png` (System 80 объектов, scope «пользователь + система»).
 
 
 ## B6. Analyze: скан корневой директории идёт минуты вместо десятков секунд (fixed, high, 2026-12-24)
@@ -116,9 +116,12 @@
   CLI `mole` тот же обзор — десятки секунд.
 - Причина: корень (breadcrumb `/`) запускал `mo analyze --json /` — обход всей файловой системы
   (на этой машине >10 мин). CLI-овский машинный обзор — `mo analyze --json` без пути — 30 с.
-- Итог: `4f1601c`. `core/src/analyze.rs` при пути `/` не передаёт путь (машинный обзор CLI);
-  остальные уровни — один `mo analyze --json PATH`. Чеки: Rust `root_scan_uses_the_machine_overview`,
-  `analyze-check: root uses machine overview`.
+- Итог: `4f1601c`, `0e94caf`. `core/src/analyze.rs` при пути `/` не передаёт путь (машинный обзор CLI);
+  остальные уровни — один `mo analyze --json PATH`. Живой прогон вскрыл вторую причину: `analyze-go`
+  на pipe-stdout уходит в медленный путь (дом: 5+ минут в pipe против секунд в обычный файл), поэтому
+  stdout/stderr ребёнка пишутся в temp-файлы. Замер моста после фикса: дом 3.9 с; живой GUI-скан дома —
+  секунды (`docs/ui-screenshots/analyze-home-fast.png`). Чеки: Rust `root_scan_uses_the_machine_overview`,
+  `child_stdout_is_a_regular_file`; `analyze-check: root uses machine overview`.
 
 ## Наблюдения (не баги, уточнить с владельцем)
 
